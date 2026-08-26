@@ -389,3 +389,35 @@ Implications to carry through:
   (which shows radio entries with connected:false). This requires no radio code at all --
   a dry-run run never instantiates the broadcast, so `radios: []` + dry_run:true is
   honest, not a lie.
+
+---
+
+## 11. IMPLEMENTATION STATUS (2026-08-26, Step A done)
+
+The RFC's earlier sections (§1 mismatches, §2, §3 plan) document the design and the original
+driver state. Below is what is now DONE versus pending.
+
+### DONE
+
+- **Packages moved into the backend module**: `radio/` -> `backend/internal/radio`,
+  `broadcast/` -> `backend/internal/broadcast`. Git tracked both as renames (history intact).
+- **Import path fixed**: the two `stelle/internal/radio` imports become
+  `arclamp/internal/radio` (module `arclamp`). No `stelle` references remain.
+- **Dependency added**: `go.bug.st/serial v1.8.0` (plus indirect `golang.org/x/sys v0.43.0`).
+- **Go version bumped**: `serial v1.8.0` requires go >= 1.25.0, so `backend/go.mod` went
+  `go 1.24.4` -> `go 1.25.0` (toolchain go1.25.0 auto-downloaded). Project-wide toolchain
+  bump; pinning an older `serial` (v1.7.x) would stay on 1.24.4 if preferred.
+- **Published names settled**: package `broadcast`; type `Broadcaster` (aggregate, was the
+  original `Orchestrator`), type `Station` (one radio, was the original `Broadcaster`).
+- **Verification**: `go build ./...`, `go vet ./...`, `go test ./...` all pass. `internal/radio`
+  proto tests run byte-exact; `internal/broadcast` has no tests yet.
+- **Build environment note**: /tmp is a ~2.9G tmpfs ~98% full; the v8go cgo compile needed
+  GOTMPDIR/TMPDIR pointed at $HOME (78G free) to build. Not committed.
+
+### NOT DONE (deferred design, unchanged)
+
+- radios.json config + parsing (Step B).
+- RadioSink mapping + lifecycle wiring (Step C).
+- radioctl CLI (section 7).
+- radio health piggyback on existing /v1/scene/health (section 10).
+- `internal/broadcast` unit tests (deferred with the RadioSink).
