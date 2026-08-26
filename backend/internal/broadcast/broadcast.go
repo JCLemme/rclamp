@@ -37,7 +37,7 @@ type Broadcaster struct {
 
 	bcs   []*Station
 	index map[LightID]*Station // light -> owning broadcaster
-	idx2  map[LightID]uint8        // light -> on-air bulb id
+	idx2  map[LightID]uint8    // light -> on-air bulb id
 
 	// seq numbers BulbCommands: bulbs only act on a seq higher than any seen
 	// since their power-on. Seeded from wall-clock seconds so a restarted host

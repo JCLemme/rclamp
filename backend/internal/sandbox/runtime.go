@@ -33,8 +33,8 @@ const (
 
 // Runner is the sandbox process. All V8 access happens on the Run loop.
 type Runner struct {
-	in  *bufio.Reader
-	out io.Writer
+	in    *bufio.Reader
+	out   io.Writer
 	outMu sync.Mutex
 
 	iso *v8.Isolate

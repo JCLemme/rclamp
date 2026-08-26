@@ -40,18 +40,18 @@ func (m *Mailbox) Get() (*state.State, uint64) {
 
 // node is one scene position: the roomtone (position 0, id 0) or user shader.
 type node struct {
-	id       int64
-	isRoom   bool
-	script   string
-	lkg      string // last-known-good script (one-level rollback budget)
-	muted    atomic.Bool
-	state    atomic.Value // StateRunning|StateError|StateRestarting
-	errStr   string
-	uptime   atomic.Uint64 // last STATUS uptime_s (§5.2)
+	id     int64
+	isRoom bool
+	script string
+	lkg    string // last-known-good script (one-level rollback budget)
+	muted  atomic.Bool
+	state  atomic.Value // StateRunning|StateError|StateRestarting
+	errStr string
+	uptime atomic.Uint64 // last STATUS uptime_s (§5.2)
 
 	// Authoring provenance (§10.1): set at creation, updated on SetScript.
 	// Both fields are guarded by the Manager lock (Snapshot/SetScript hold it).
-	createdBy, createdAt string
+	createdBy, createdAt   string
 	modifiedBy, modifiedAt string
 
 	in, out atomic.Pointer[Mailbox]
@@ -76,10 +76,11 @@ func newRoom() *node {
 	return n
 }
 
-func (n *node) setState(s string)    { n.state.Store(s) }
-func (n *node) getState() string     { return n.state.Load().(string) }
-func (n *node) setErr(s string)      { n.errStr = s }
-func (n *node) getErr() string       { return n.errStr }
+func (n *node) setState(s string) { n.state.Store(s) }
+func (n *node) getState() string  { return n.state.Load().(string) }
+func (n *node) setErr(s string)   { n.errStr = s }
+func (n *node) getErr() string    { return n.errStr }
+
 // setModified records the acting identity and timestamp for a script update.
 func (n *node) setModified(user string) {
 	n.modifiedBy = user

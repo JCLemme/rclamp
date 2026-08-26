@@ -7,17 +7,17 @@ import (
 // ShaderDescriptor is the JSON shape of one scene node (§10.1). The roomtone
 // (id 0) carries a Template instead of a Script.
 type ShaderDescriptor struct {
-	ID        int64           `json:"id"`
-	Position  int             `json:"position"`
-	Script    string          `json:"script,omitempty"`
-	Template  json.RawMessage `json:"template,omitempty"`
-	State     string          `json:"state"`
-	Muted     bool            `json:"muted"`
-	Error     *string         `json:"error,omitempty"`
-	CreatedBy  string `json:"created_by"`
-	CreatedAt  string `json:"created_at,omitempty"`
-	ModifiedBy string `json:"modified_by"`
-	ModifiedAt string `json:"modified_at,omitempty"`
+	ID         int64           `json:"id"`
+	Position   int             `json:"position"`
+	Script     string          `json:"script,omitempty"`
+	Template   json.RawMessage `json:"template,omitempty"`
+	State      string          `json:"state"`
+	Muted      bool            `json:"muted"`
+	Error      *string         `json:"error,omitempty"`
+	CreatedBy  string          `json:"created_by"`
+	CreatedAt  string          `json:"created_at,omitempty"`
+	ModifiedBy string          `json:"modified_by"`
+	ModifiedAt string          `json:"modified_at,omitempty"`
 }
 
 // Snapshot returns every node in scene order (§10.1).
@@ -32,8 +32,8 @@ func (m *Manager) Snapshot() []ShaderDescriptor {
 			Script:    n.script,
 			State:     n.getState(),
 			Muted:     n.muted.Load(),
-			CreatedBy:  n.createdBy,
-			CreatedAt:  n.createdAt,
+			CreatedBy: n.createdBy,
+			CreatedAt: n.createdAt,
 		}
 		d.ModifiedBy, d.ModifiedAt = n.getModified()
 		if er := n.getErr(); er != "" {

@@ -13,8 +13,8 @@ import (
 )
 
 var (
-	ErrNotConnected       = errors.New("broadcaster not connected")
-	ErrUnknownLight       = errors.New("unknown light")
+	ErrNotConnected   = errors.New("broadcaster not connected")
+	ErrUnknownLight   = errors.New("unknown light")
 	ErrUnknownStation = errors.New("unknown broadcaster")
 )
 
