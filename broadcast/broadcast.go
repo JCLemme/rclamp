@@ -1,4 +1,4 @@
-// Package orchestrator is layer 2: it maps logical lights onto physical radios,
+// Package broadcast is layer 2: it maps logical lights onto physical radios,
 // holds the desired colour of every light, and drives each radio.
 //
 // Two ideas do the heavy lifting:
@@ -14,7 +14,7 @@
 //
 // Each Broadcaster binds to a base station by its memorized identity and
 // reconnects on its own (see broadcaster.go).
-package orchestrator
+package broadcast
 
 import (
 	"context"

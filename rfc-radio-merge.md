@@ -1,4 +1,4 @@
-# RFC — Integrating the radio/orchestrator transmitter drivers into arclamp
+# RFC — Integrating the radio and broadcast drivers into arclamp
 
 Date: 2026-08-26
 Status: Draft for discussion (no edits applied yet)
@@ -18,10 +18,10 @@ explicit stub seam designed for "when the specs arrive":
 - Physical model: `lights.json` — named lights with **1- or 2-byte id**, ordered channel
   maps per light type (**arbitrary** channel names/depths, `id_width` 1|2).
 
-**The drivers (`radio/`, `orchestrator/`)** — untracked, at repo root, outside any module.
+**The drivers (`radio/`, `broadcast/`)** — untracked, at repo root, outside any module.
 Confirmed they were ripped from another project:
 
-- `orchestrator/*.go` import `stelle/internal/radio` — the **`stelle` project's module
+- `broadcast/*.go` import `stelle/internal/radio` — the **`stelle` project's module
   path**, not `radio/` as laid out here.
 - `radio/serial.go` imports `go.bug.st/serial`, a **new external dependency** not in
   `backend/go.mod`/`go.sum`.
@@ -41,7 +41,7 @@ cover exactly:
   `BuildBulbCommand` (0x04) for enter-DFU/set-config/reboot; legacy `BuildLightUpdate`
   (0x01) for old-firmware DFU.
 
-### `orchestrator/` (layer 2, logical→radio)
+### `broadcast/` (layer 2, logical→radio)
 
 - `Orchestrator`: desired-colour table, latest-wins non-blocking `Set`, per-light routing,
   seq-managed BulbCommand, per-broadcaster pacing (shallow-queue regulator), reconnect,
@@ -67,8 +67,8 @@ cover exactly:
 
 ### Step A — Repackage the drivers into the backend module
 
-- Move `radio/` and `orchestrator/` into the backend module (e.g. `backend/internal/radio`
-  and `backend/internal/orchestrator`), and rewrite the `stelle/internal/radio` import to
+- Move `radio/` and `broadcast/` into the backend module (e.g. `backend/internal/radio`
+  and `backend/internal/broadcast`), and rewrite the `stelle/internal/radio` import to
   the new package path. A **single-repo, single-module** integration (matching the boring
   standard) rather than a second module + `go.work`.
 - Add `go.bug.st/serial` to `backend/go.mod` (latest; cross-platform, works on
@@ -85,30 +85,30 @@ Leave `lights.json` untouched. Add a separate config (e.g. `radios.json`) descri
 - **bulb bindings**: `light_id → {base, bulb_id}` (the light→broadcaster index),
 - pacing tuning (optional) if defaults don't fit.
 
-Parse in `main()` to construct `[]*orchestrator.Broadcaster` → `orchestrator.New(...)`.
+Parse in `main()` to construct `[]*broadcast.Broadcaster` → `broadcast.New(...)`.
 Set `DiscoverGlobs` to `/dev/ttyACM*` (Linux) via config.
 
-### Step C — replace the transmitter sink with an orchestrator-backed driver
+### Step C — replace the transmitter sink with a broadcast-backed driver
 
 Cleanest cutover:
 
 - Add a `RadioSink` (or extend `TransmitterSink`) that consumes `*state.State` and calls
-  `orch.Set(map)`, dropping the byte-encoder seam since the orchestrator natively accepts
+  `orch.Set(map)`, dropping the byte-encoder seam since the broadcast natively accepts
   logical ids.
 
 State→colour mapping (per `state.State`):
 
 - For each light, resolve `channel` values from the config layout, build a
-  `orchestrator.Color` (R=red, G=green, B=blue; cold/warm→CW/WW per an explicit rule).
+  `broadcast.Color` (R=red, G=green, B=blue; cold/warm→CW/WW per an explicit rule).
 - Lights with no colour mapping (e.g. PAR30 `brightness`) → **skipped** (or mapped if
   firmware speaks a relay path — **open question**, see §4).
 
 Lifecycle:
 
 - Wire `orch.Start(ctx)` + `orch.Stop()` around the server; keep `--dry-run` (register the
-  radio sink only when not dry-run). The orchestrator's pacing/coalescing + non-blocking
+  radio sink only when not dry-run). The broadcast's pacing/coalescing + non-blocking
   `Set` fits the backend fan-out (100 Hz latest-state pump) with no extra throttle.
-- Optionally expose `orchestrator.Stats()` → `/v1` health endpoint.
+- Optionally expose `broadcast.Stats()` → `/v1` health endpoint.
 
 ### Step D — gate admission with a small test
 
@@ -137,7 +137,7 @@ hardware decorum, and need an authoritative answer:
 3. **Max light id** in the deployment — does it actually fit uint8 (8-bit bulb id)? If a
    2-byte deployment is planned, the driver's bulb id type needs widening.
 4. **Scope of DFU/Reboot/SetConfig** — are these paths (already implemented by the
-   orchestrator) needed from the backend API in v1, or is transmit-only fine?
+   broadcast) needed from the backend API in v1, or is transmit-only fine?
 
 ## 5. Verify & risk snapshot
 
@@ -158,23 +158,23 @@ hardware decorum, and need an authoritative answer:
    data model only; the radio treats it as `uint8` bulb id and ignores the flag for now.
 2. **Colour mapping locked.** Backend `cold` -> driver `CW` (Cold White); backend `warm` ->
    driver `WW` (Warm White). R/G/B map 1:1.
-3. **Layout decided.** `radio/` -> `backend/internal/radio`, `orchestrator/` ->
-   `backend/internal/orchestrator`. Single backend module; the `stelle/internal/radio`
+3. **Layout decided.** `radio/` -> `backend/internal/radio`, `broadcast/` ->
+   `backend/internal/broadcast`. Single backend module; the `stelle/internal/radio`
    import is rewritten to the local path once. No second module, no `go.work`.
-4. **Seam shape decided.** A `RadioSink` sits between the backend and the orchestrator: it
+4. **Seam shape decided.** A `RadioSink` sits between the backend and the broadcast: it
    consumes `*state.State`, filters to RGBCW lights, maps channels to `radio.Color`
    (cold->CW, warm->WW), and calls `orch.Set(...)`. It replaces the byte-blob
    `Transmitter.Write([]byte)` seam in the colour path. `LogTransmitter` stays only for
    `--dry-run`/log-only mode. Rationale: `Write([]byte)` has already discarded the channel
    semantics the mapping sink needs to do its job.
 5. **DFU/SetConfig/Reboot are NOT exposed over the HTTP backend.** The workflow is
-   `stop backend -> run radioctl manually -> restart backend`. The orchestrator methods
+   `stop backend -> run radioctl manually -> restart backend`. The broadcast methods
    remain implemented but dormant on the colour path (nothing in `cmd/arclamp` calls them);
    they are reachable from the CLI instead.
 
 ## 7. `radioctl` -- standalone CLI exercising the full driver
 
-Sits in `backend/cmd/radioctl/`. Talks **directly** to a base over serial (no orchestrator,
+Sits in `backend/cmd/radioctl/`. Talks **directly** to a base over serial (no broadcast,
 no backend config, no HTTP side-channel). `stop backend -> radioctl -> restart backend`.
 
 ### Target selection
@@ -212,7 +212,7 @@ radioctl --base NAME <cmd> ...             # --base: discover by memorized ident
 | `config` | `BuildSetConfig` | `--id --key <u16> --value <hex>` |
 | `send` | `Device.Send` | raw hex IE payload, `--repeat` (fallback) |
 
-**Every BulbCommand uses a fresh wall-clock-seeded seq** (the orchestrator's `seq` trick),
+**Every BulbCommand uses a fresh wall-clock-seeded seq** (the broadcast's `seq` trick),
 so the CLI's seq stays above prior runs even across backend stop/restart -- bulbs dedupe on
 seq, so `--repeat` remains safe.
 
@@ -272,7 +272,7 @@ is the shape, and how many radios we genuinely expect (1 vs many structs in radi
 
 - ~2-3 radios, ~200 bulbs total, but **not for a while**. Confirms multi-radio is a real
   requirement, so per-base radio settings are needed (not a single compile-time constant);
-  also confirms the orchestrator's `[]*Broadcaster` model is the right shape.
+  also confirms the broadcast's `[]*Broadcaster` model is the right shape.
 
 ### Config-file clarification (what gets loaded)
 
@@ -308,7 +308,7 @@ The open sub-questions (still under debate in section 9):
 
 - **Load-once, config file** (not compile-time constants). 2-3 radios / ~200 bulbs makes
   per-base values mandatory; a single compile-time constant cannot serve radios on different
-  channels. The driver is already parameterized and the orchestrator runs N broadcasters,
+  channels. The driver is already parameterized and the broadcast runs N broadcasters,
   so nothing forces compile-time.
 - **Infrastructure argument (decided):** radios are "infrastructure" - physically changing
   them requires getting on a ladder. The right bar for reload is "can you change it without
@@ -325,3 +325,67 @@ The open sub-questions (still under debate in section 9):
 - Bulb bindings always live per-base (a bulb belongs to exactly one base). Validation: with
   ~200 bulbs across 2-3 radios, per-base on-air bulb id allocation (uint8, 0-255) must be
   checked so two bases don't reuse the same on-air id against overlapping coverage.
+
+
+## 10. TESTING / RUNNING WITHOUT A RADIO
+
+Resolved by the driver's design + `--dry-run`; two modes:
+
+1. **Pure simulation / CI (no radios):** run the backend with `--dry-run`. The radio sink
+   is not registered at all - today's LogSink-only behavior, zero regression.
+2. **Live rig, zero radios connected:** run normally (no `--dry-run`). The broadcast
+   tolerates no connected bases gracefully: each Broadcaster worker does
+   `if d == nil { continue }` (state stays in the table), `connManager` retries with
+   backoff (200ms -> 3s) forever, and reconnects when a base appears. Desired colours are
+   retained and resent on reconnect. So the backend stays up; only the final radio sink is
+   inert. Unplugging a base mid-run hits the same reconnect path.
+
+No new no-radio code path is needed - the driver's reconnect/retain design covers it.
+
+**Health signalling (scoped):** `broadcast.Stats()` reports per-broadcaster
+connected/port/tx-drain, so an operator can tell "simulating" from "radio gone". For v1:
+log connect/disconnect (via existing sinks), and defer a `/v1` stats endpoint until the
+fleet build-out. Nothing required to run headless.
+
+### RADIO HEALTH (concrete, piggyback on existing endpoint)
+
+No new endpoint. `GET /v1/scene/health` (currently returns `[]Health`, the per-shader-node
+runtime status) gains a `radios` field: an array populated from `broadcast.Stats()`
+(one entry per Broadcaster: name, connected, port, channel, rate, qdepth, tx/drain).
+
+- Wiring: `api.Server` gets a reference to the broadcast (a `Stats()` provider func),
+  and `getHealth` returns e.g.
+  `{ "nodes": [ ...existing HealthReport... ], "radios": [ {base},{base} ] }`.
+- Scope: a `radios` array alongside the per-node array. The existing per-node array keeps
+  its shape (`HealthReport`), so the endpoint stays backward-compatible for shader nodes
+  while exposing radio liveness. Connect/disconnect is additionally logged via the existing
+  sinks for operators.
+- Driver side unchanged: `broadcast.Stats()` already reports connected/port/tx-drain,
+  so the endpoint is a thin projection, not new instrumentation. Deferred mock fields
+  (e.g. per-base uptime) stay out; keep it to what Stats() already knows.
+
+### --dry-run scope (clarified with radios)
+
+Current behavior: "log states only; skip ws/transmitter sinks" (main.go:46). Skips the
+websocket sink + transmitter sink; keeps LogSink, auth, HTTP API, audit, roomtone,
+sandboxes, and the pipeline.
+
+**With radios, dry-run must skip more than the radio sink - it must skip radio
+IMPLEMENTATION entirely.** If main.go always constructs + starts the broadcast,
+dry-run would still scan serial ports (300ms open-settle per port) and retry-connect in
+the background - pure noise on a simulator. Correct rule: if `--dry-run`, do not build or
+start the broadcast (no discovery, no port opens, no connection attempts); register
+neither the radio sink nor the broadcast lifecycle. The LogSink carries the state
+stream alone.
+
+Implications to carry through:
+
+- KEEP: LogSink (the point of dry-run), sandboxes, auth, roomtone, HTTP/health, audit.
+- SKIP unconditionally in dry-run: ws sink, radio sink, broadcast/broadcaster
+  construction and Start.
+- `GET /v1/scene/health` returns `radios: []` (or omits it) when no orchestration is
+  built. Add an explicit `"dry_run": true` to the health payload so clients can
+  distinguish "simulating, radios not built" from "live rig, all bases disconnected"
+  (which shows radio entries with connected:false). This requires no radio code at all --
+  a dry-run run never instantiates the broadcast, so `radios: []` + dry_run:true is
+  honest, not a lie.
