@@ -1,0 +1,182 @@
+package radio
+
+import (
+	"encoding/binary"
+	"fmt"
+	"math"
+)
+
+// Command / event codes — mirror firmware main/protocol_cmd.h.
+const (
+	cmdPing         = 0x01
+	cmdSetChannel   = 0x02
+	cmdSetRate      = 0x03
+	cmdSetBW        = 0x04
+	cmdSetTxPower   = 0x05
+	cmdSend         = 0x06
+	cmdSetKeepalive = 0x07
+	cmdGetStatus    = 0x08
+	cmdStop         = 0x09
+	cmdSetIdentity  = 0x0A
+
+	evtPong   = 0x81
+	evtAck    = 0x82
+	evtErr    = 0x83
+	evtStatus = 0x84
+	evtLog    = 0x85
+)
+
+// Rate is a wifi_phy_rate_t code. For high frame rates use the high-ceiling OFDM
+// rates (6M ≈ 1133 pps ceiling); 11M is cleaner but only ≈734 pps.
+type Rate uint8
+
+const (
+	Rate1M  Rate = 0x00
+	Rate2M  Rate = 0x01
+	Rate5M5 Rate = 0x02
+	Rate11M Rate = 0x03
+	Rate24M Rate = 0x09
+	Rate12M Rate = 0x0A
+	Rate6M  Rate = 0x0B
+	Rate54M Rate = 0x0C
+)
+
+// Vendor-IE packet tags — the byte after the OUI, selecting the payload format.
+const (
+	tagLightUpdate        = 0x01 // legacy; new bulb firmware ignores it
+	tagPreciseLightUpdate = 0x02
+	tagLightUpdateV2      = 0x03
+	tagBulbCommand        = 0x04
+)
+
+// BulbCommand cmd codes.
+const (
+	bulbCmdEnterDFU  = 0x00
+	bulbCmdSetConfig = 0x01
+	bulbCmdReboot    = 0x02
+)
+
+// MaxEntriesPerPacket is the bulb/beacon limit — the orchestrator chunks to this.
+const MaxEntriesPerPacket = 11
+
+type Color struct{ R, G, B, WW, CW uint8 }
+
+type Entry struct {
+	ID    uint8 // bulb_id on the wire
+	Color Color
+}
+
+// BuildLightUpdate builds the legacy 0x01 LightUpdatePacket: tag, control_flags,
+// control_data, entry_count, entries.
+//
+// Deprecated: bulbs on current firmware ignore tag 0x01. Use BuildLightUpdateV2
+// for colours and BuildEnterDFU for DFU; this remains only to trigger DFU on
+// bulbs still running older firmware.
+func BuildLightUpdate(entries []Entry, controlFlags, controlData uint8) []byte {
+	b := make([]byte, 0, 4+len(entries)*6)
+	b = append(b, tagLightUpdate, controlFlags, controlData, byte(len(entries)))
+	for _, e := range entries {
+		b = append(b, e.ID, e.Color.R, e.Color.G, e.Color.B, e.Color.WW, e.Color.CW)
+	}
+	return b
+}
+
+// BuildLightUpdateV2 builds the 0x03 LightUpdateV2 (the vendor-IE payload the
+// base wraps in a beacon): tag, entry_count, entries. Like the legacy packet
+// but with no control/DFU fields — those moved to BulbCommand.
+func BuildLightUpdateV2(entries []Entry) []byte {
+	b := make([]byte, 0, 2+len(entries)*6)
+	b = append(b, tagLightUpdateV2, byte(len(entries)))
+	for _, e := range entries {
+		b = append(b, e.ID, e.Color.R, e.Color.G, e.Color.B, e.Color.WW, e.Color.CW)
+	}
+	return b
+}
+
+// PreciseColor is the float32 counterpart of Color, for PreciseLightUpdate.
+type PreciseColor struct{ R, G, B, WW, CW float32 }
+
+// BuildPreciseLightUpdate builds the 0x02 PreciseLightUpdate: one bulb, one
+// little-endian float32 per channel.
+func BuildPreciseLightUpdate(id uint8, c PreciseColor) []byte {
+	b := make([]byte, 0, 2+5*4)
+	b = append(b, tagPreciseLightUpdate, id)
+	for _, f := range [5]float32{c.R, c.G, c.B, c.WW, c.CW} {
+		b = binary.LittleEndian.AppendUint32(b, math.Float32bits(f))
+	}
+	return b
+}
+
+// BuildBulbCommand builds the 0x04 BulbCommandPacket addressed to bulb ids
+// start..start+bounds (bounds 0 = just start). Bulbs process a command only if
+// its seq is strictly greater than the highest they've seen since power-on, so
+// re-sending the same packet (e.g. Send with repeat > 1) is safe — it applies
+// once — but each new command needs a higher seq.
+func BuildBulbCommand(seq uint32, start, bounds, cmd uint8, data []byte) []byte {
+	b := make([]byte, 0, 8+len(data))
+	b = append(b, tagBulbCommand)
+	b = binary.LittleEndian.AppendUint32(b, seq)
+	b = append(b, start, bounds, cmd)
+	return append(b, data...)
+}
+
+// BuildEnterDFU builds a BulbCommand telling the addressed bulbs to enter DFU
+// mode (cmd 0x00, no payload).
+func BuildEnterDFU(seq uint32, start, bounds uint8) []byte {
+	return BuildBulbCommand(seq, start, bounds, bulbCmdEnterDFU, nil)
+}
+
+// BuildSetConfig builds a BulbCommand setting a config key (cmd 0x01):
+// key (u16 LE), length (u8), value. The value must fit the length byte; the
+// whole payload must also fit the base's MaxIEPayload (see Info).
+func BuildSetConfig(seq uint32, start, bounds uint8, key uint16, value []byte) ([]byte, error) {
+	if len(value) > 255 {
+		return nil, fmt.Errorf("config value too long: %d bytes (max 255)", len(value))
+	}
+	data := make([]byte, 0, 3+len(value))
+	data = binary.LittleEndian.AppendUint16(data, key)
+	data = append(data, byte(len(value)))
+	data = append(data, value...)
+	return BuildBulbCommand(seq, start, bounds, bulbCmdSetConfig, data), nil
+}
+
+// BuildReboot builds a BulbCommand telling the addressed bulbs to reboot
+// (cmd 0x02, no payload).
+func BuildReboot(seq uint32, start, bounds uint8) []byte {
+	return BuildBulbCommand(seq, start, bounds, bulbCmdReboot, nil)
+}
+
+type Info struct {
+	FW           uint16
+	Proto        uint8
+	MaxIEPayload uint8
+	Name         string // memorized identity (empty if never provisioned)
+}
+
+type Status struct {
+	Channel, Rate                   uint8
+	QDepth                          uint16
+	TxTotal, TxErr, TxFail, Dropped uint32
+	LatLast, LatMin, LatMax, LatAvg uint32 // firmware-internal submit→tx latency, µs
+}
+
+func parseStatus(p []byte) Status {
+	var s Status
+	if len(p) < 20 {
+		return s
+	}
+	s.Channel = p[0]
+	s.Rate = p[1]
+	s.QDepth = binary.LittleEndian.Uint16(p[2:])
+	s.TxTotal = binary.LittleEndian.Uint32(p[4:])
+	s.TxErr = binary.LittleEndian.Uint32(p[8:])
+	s.TxFail = binary.LittleEndian.Uint32(p[12:])
+	s.Dropped = binary.LittleEndian.Uint32(p[16:])
+	if len(p) >= 36 {
+		s.LatLast = binary.LittleEndian.Uint32(p[20:])
+		s.LatMin = binary.LittleEndian.Uint32(p[24:])
+		s.LatMax = binary.LittleEndian.Uint32(p[28:])
+		s.LatAvg = binary.LittleEndian.Uint32(p[32:])
+	}
+	return s
+}
