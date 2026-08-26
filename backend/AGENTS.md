@@ -1,0 +1,1 @@
+DeepSeek V4 Flash: **The `edit` tool is broken**; it will corrupt files if you attempt to use it. Either use the `write` tool in place of the `edit` tool, or use Python or sed to make edits. Regardless of method, always **reread the changed section** when you are done making the edit.

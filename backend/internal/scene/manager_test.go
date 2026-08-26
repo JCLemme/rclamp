@@ -1,0 +1,379 @@
+package scene
+
+import (
+	"encoding/json"
+	"io"
+	"log/slog"
+	"testing"
+	"time"
+
+	"arclamp/internal/codec"
+	"arclamp/internal/room"
+	"arclamp/internal/state"
+)
+
+const sceneTestConfig = `{"id_width":1,"lights":[
+  {"id":1,"type":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
+  {"id":33,"type":"par30","channels":{"brightness":8}}
+]}`
+
+func sceneTestManager(t *testing.T) *Manager {
+	t.Helper()
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(sceneTestConfig), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(&cfg, []byte(sceneTestConfig), "sandbox", func() string { return "" }, logger)
+}
+
+// TestHealthReportUptime ensures GET /v1/scene/health reports the uptime the
+// worker stores from each STATUS heartbeat (M3).
+func TestHealthReportUptime(t *testing.T) {
+	m := sceneTestManager(t)
+	m.mu.Lock()
+	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.boxes = append(m.boxes, &Mailbox{})
+	m.nodes[1].uptime.Store(42)
+	m.mu.Unlock()
+
+	h := m.HealthReport()
+	if len(h) != 2 {
+		t.Fatalf("health len = %d, want 2", len(h))
+	}
+	if h[1].ID != 7 || h[1].UptimeS != 42 {
+		t.Fatalf("node uptime = %d, want 42", h[1].UptimeS)
+	}
+}
+
+// TestRoomTickBridgesRestarting ensures a node in StateRestarting is bypassed
+// in the pipeline: its input mailbox is bridged to its output so downstream
+// keeps flowing during the process-respawn gap (M4).
+func TestRoomTickBridgesRestarting(t *testing.T) {
+	m := sceneTestManager(t)
+	m.mu.Lock()
+	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.boxes = append(m.boxes, &Mailbox{})
+	m.rebuildMailboxesLocked()
+	m.nodes[1].setState(StateRestarting)
+	m.mu.Unlock()
+
+	now := time.Now()
+	var lastSeq uint64
+	m.roomTick(now, &lastSeq)
+
+	// With the fix, the restarting node's output mailbox is bridged to the
+	// roomtone state written into mailbox 0.
+	st, _ := m.boxes[1].Get()
+	if st == nil {
+		t.Fatal("restarting node output is nil: not bridged")
+	}
+	if st.InitialTime != now.UnixMilli() {
+		t.Fatalf("bridged state initial_time = %d, want %d", st.InitialTime, now.UnixMilli())
+	}
+}
+
+// TestMoveShaderReportsPositions ensures MoveShader surfaces the old and new
+// positions so the API can audit shader.move from/to (low: from/to were never
+// recorded).
+func TestMoveShaderReportsPositions(t *testing.T) {
+	m := sceneTestManager(t)
+	if _, err := m.AddShader("s1", 1, "u"); err != nil {
+		t.Fatal(err)
+	}
+	id2, err := m.AddShader("s2", 1, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Initial order: [roomtone, s2(pos1), s1(pos2)] (s2 inserted at position 1).
+	oldPos, newPos, ok := m.MoveShader(id2, 2)
+	if !ok {
+		t.Fatalf("MoveShader not ok")
+	}
+	if oldPos != 1 || newPos != 2 {
+		t.Fatalf("move = (%d, %d), want (1, 2)", oldPos, newPos)
+	}
+	if _, _, ok := m.MoveShader(999, 1); ok {
+		t.Fatal("MoveShader on unknown id should be not-ok")
+	}
+}
+
+// TestAddShaderAppends ensures AddShader appends at the end when given a
+// position past the end, and returns a monotonic id.
+func TestAddShaderAppends(t *testing.T) {
+	m := sceneTestManager(t)
+	if m.Len() != 1 {
+		t.Fatalf("initial Len = %d, want 1 (roomtone)", m.Len())
+	}
+	id1, err := m.AddShader("s1", 99, "u") // clamped to len
+	if err != nil {
+		t.Fatal(err)
+	}
+	id2, err := m.AddShader("s2", 1, "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Ids are monotonic and never reused: first-minted < second.
+	if !(id1 < id2) {
+		t.Fatalf("ids not monotonic: id1=%d id2=%d", id1, id2)
+	}
+	snap := m.Snapshot()
+	order := []int64{}
+	for _, d := range snap {
+		order = append(order, d.ID)
+	}
+	if len(order) != 3 || order[0] != 0 || order[1] != id2 || order[2] != id1 {
+		t.Fatalf("order = %v", order)
+	}
+	if m.Len() != 3 {
+		t.Fatalf("Len = %d, want 3", m.Len())
+	}
+}
+
+// TestDeleteShaderRemoves ensures DeleteShader removes the node, rebuilds
+// mailboxes, and rejects roomtone/unknown ids.
+func TestDeleteShaderRemoves(t *testing.T) {
+	m := sceneTestManager(t)
+	id, _ := m.AddShader("s1", 1, "u")
+	if !m.DeleteShader(id) {
+		t.Fatal("delete existing shader failed")
+	}
+	if m.Len() != 1 {
+		t.Fatalf("Len = %d, want 1", m.Len())
+	}
+	if m.DeleteShader(0) {
+		t.Fatal("roomtone should not be deletable")
+	}
+	if m.DeleteShader(999) {
+		t.Fatal("unknown id should not be deletable")
+	}
+}
+
+// TestDeleteAllKeepsRoomtone ensures DeleteAll clears every shader and leaves
+// only the roomtone node.
+func TestDeleteAllKeepsRoomtone(t *testing.T) {
+	m := sceneTestManager(t)
+	_, _ = m.AddShader("s1", 1, "u")
+	_, _ = m.AddShader("s2", 1, "u")
+	_, _ = m.AddShader("s3", 1, "u")
+	m.DeleteAll()
+	if m.Len() != 1 {
+		t.Fatalf("Len = %d, want 1", m.Len())
+	}
+	snap := m.Snapshot()
+	if len(snap) != 1 || snap[0].ID != 0 {
+		t.Fatalf("snapshot = %+v, want only roomtone", snap)
+	}
+}
+
+// TestSetScriptSetsLKG ensures updating a script keeps the previous one as the
+// single-level last-known-good rollback, and guards roomtone/unknown ids.
+func TestSetScriptSetsLKG(t *testing.T) {
+	m := sceneTestManager(t)
+	id, _ := m.AddShader("old", 1, "u")
+	if !m.SetScript(id, "new", "u") {
+		t.Fatal("SetScript returned false")
+	}
+	m.mu.Lock()
+	n := m.nodeAt(id)
+	lkg := n.lkg
+	scr := n.script
+	mb, ma := n.getModified()
+	m.mu.Unlock()
+	if lkg != "old" || scr != "new" {
+		t.Fatalf("lkg=%q script=%q, want lkg=old script=new", lkg, scr)
+	}
+	if mb != "u" {
+		t.Fatalf("modified_by = %q, want u", mb)
+	}
+	if ma == "" {
+		t.Fatalf("modified_at empty after SetScript")
+	}
+	if m.SetScript(0, "x", "u") {
+		t.Fatal("SetScript on roomtone should fail")
+	}
+	if m.SetScript(999, "x", "u") {
+		t.Fatal("SetScript on unknown should fail")
+	}
+}
+
+// TestSetMuted ensures the muted flag toggles and roomtone is rejected.
+func TestSetMuted(t *testing.T) {
+	m := sceneTestManager(t)
+	id, _ := m.AddShader("s1", 1, "u")
+	if !m.SetMuted(id, true) {
+		t.Fatal("mute failed")
+	}
+	if m.SetMuted(0, true) {
+		t.Fatal("mute roomtone should fail")
+	}
+	if m.SetMuted(999, true) {
+		t.Fatal("mute unknown should fail")
+	}
+	snap := m.Snapshot()
+	for _, d := range snap {
+		if d.ID == id && !d.Muted {
+			t.Fatal("muted flag not reflected in snapshot")
+		}
+	}
+}
+
+// TestMutedNodeOutputIsDiscarded pins §8.1/§8.2 mute semantics: a muted node
+// is a pipeline bypass, so its own late-arriving STATE_RESP must be discarded
+// at the mailbox rather than overwrite the bridged upstream state (the H1
+// bug, where muted output raced the pump bridge).
+func TestMutedNodeOutputIsDiscarded(t *testing.T) {
+	m := sceneTestManager(t)
+	m.mu.Lock()
+	m.nodes = append(m.nodes, newNode(7, "m"))
+	m.boxes = append(m.boxes, &Mailbox{})
+	m.rebuildMailboxesLocked()
+	m.mu.Unlock()
+
+	// The pump bridges roomtone upstream through the muted node's mailbox.
+	m.nodes[1].muted.Store(true)
+	now := time.Now()
+	var lastSeq uint64
+	m.roomTick(now, &lastSeq)
+	bridged, _ := m.boxes[1].Get()
+	if bridged == nil {
+		t.Fatal("muted node output is nil: not bridged")
+	}
+	bridged, bridgedSeq := m.boxes[1].Get()
+
+	// A muted sandbox still returns state; it must be discarded, not stored.
+	// Passing a garbage payload proves the discard happens before any decode.
+	m.handleStateResp(m.nodes[1], []byte("not a real state frame"))
+
+	got, seq := m.boxes[1].Get()
+	if got != bridged {
+		t.Fatal("muted node STATE_RESP overwrote the bridged upstream state")
+	}
+	if seq != bridgedSeq {
+		t.Fatalf("muted output bumped mailbox seq (%d -> %d)", bridgedSeq, seq)
+	}
+	if st := m.nodes[1].getState(); st != StateRunning {
+		t.Fatalf("muted node state = %s, want running", st)
+	}
+}
+
+// TestMailboxLatestValue pins the latest-value semantics: Set overwrites the
+// previous value, and seq increments monotonically.
+func TestMailboxLatestValue(t *testing.T) {
+	mb := &Mailbox{}
+	st1 := &state.State{InitialTime: 1}
+	st2 := &state.State{InitialTime: 2}
+	got, seq := mb.Get()
+	if got != nil || seq != 0 {
+		t.Fatalf("empty mailbox = (%v,%d), want (nil,0)", got, seq)
+	}
+	mb.Set(st1)
+	got, seq = mb.Get()
+	if got != st1 || seq != 1 {
+		t.Fatalf("after st1 = (%v,%d), want (st1,1)", got, seq)
+	}
+	mb.Set(st2)
+	got, seq = mb.Get()
+	if got != st2 || seq != 2 {
+		t.Fatalf("after st2 = (%v,%d), want latest (st2,2)", got, seq)
+	}
+}
+
+// TestPackState wraps a complete state through the layout codec.
+func TestPackState(t *testing.T) {
+	m := sceneTestManager(t)
+	st := &state.State{InitialTime: 11, Lights: []state.LightState{{ID: 1, Channels: map[string]uint8{"red": 7}}}}
+	b, err := m.packState(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Unpack through the same layout must round-trip.
+	back, err := state.Unpack(b, m.layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Lights[0].Channels["red"] != 7 {
+		t.Fatalf("roundtrip red = %d", back.Lights[0].Channels["red"])
+	}
+}
+
+// TestScriptPayloadComposition ensures SET_SCRIPT is shader_id (u32 LE) + a
+// length-prefixed script string (§7.2), with the initial_state flag unset
+// when the node has no upstream state.
+func TestScriptPayloadComposition(t *testing.T) {
+	m := sceneTestManager(t)
+	m.prelude = func() string { return "PRELUDE;" }
+	id, _ := m.AddShader("USER_SCRIPT", 1, "u")
+	m.mu.Lock()
+	n := m.nodeAt(id)
+	m.mu.Unlock()
+	p := m.scriptPayload(n)
+	if len(p) < 9 {
+		t.Fatal("payload too short")
+	}
+	sid := int64(p[0]) | int64(p[1])<<8 | int64(p[2])<<16 | int64(p[3])<<24
+	if sid != id {
+		t.Fatalf("shader_id = %d, want %d", sid, id)
+	}
+	sl := int(p[4]) | int(p[5])<<8 | int(p[6])<<16 | int(p[7])<<24
+	body := "PRELUDE;\nUSER_SCRIPT"
+	if sl != len(body) {
+		t.Fatalf("script length = %d, want %d", sl, len(body))
+	}
+	if string(p[8:8+sl]) != body {
+		t.Fatalf("script body = %q, want %q", p[8:8+sl], body)
+	}
+	// Fresh node has no upstream mailbox state: initial_state flag = 0.
+	if p[8+sl] != 0 {
+		t.Fatalf("initial_state flag = %d, want 0", p[8+sl])
+	}
+}
+
+// TestGetShader returns a descriptor by id and reports absence correctly.
+func TestGetShader(t *testing.T) {
+	m := sceneTestManager(t)
+	id, _ := m.AddShader("s1", 1, "u")
+	d, ok := m.GetShader(id)
+	if !ok || d.ID != id {
+		t.Fatalf("GetShader = (%+v,%v)", d, ok)
+	}
+	if _, ok := m.GetShader(999); ok {
+		t.Fatal("GetShader unknown should be not-ok")
+	}
+}
+
+// TestSnapshotRoomtoneTemplate ensures the roomtone descriptor carries its
+// template (not a script) for GET /v1/shader/0.
+func TestSnapshotRoomtoneTemplate(t *testing.T) {
+	m := sceneTestManager(t)
+	m.RoomTone().Set(&room.Template{All: map[string]uint8{"red": 1}})
+	d, _ := m.GetShader(0)
+	if d.Script != "" {
+		t.Fatalf("roomtone script = %q, want empty", d.Script)
+	}
+	if string(d.Template) == "" {
+		t.Fatal("roomtone template not rendered")
+	}
+}
+
+// TestStatusHeartbeatKeepsErrorState pins item 29: a shader that errored still
+// sends STATUS heartbeats, and they must not lift StateError back to
+// StateRunning (which would un-bridge the dead node and push stale output).
+func TestStatusHeartbeatKeepsErrorState(t *testing.T) {
+	m := sceneTestManager(t)
+	m.mu.Lock()
+	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.boxes = append(m.boxes, &Mailbox{})
+	m.rebuildMailboxesLocked()
+	n := m.nodes[1]
+	m.mu.Unlock()
+
+	n.setState(StateError)
+	n.setErr("boom")
+	n.w = &worker{mgr: m, n: n, ctrl: make(chan struct{}, 1), done: make(chan struct{})}
+	n.w.handleFrame(codec.Frame{Type: codec.TypeStatus, Payload: codec.StatusPayload(1, 2, 0)})
+
+	if st := n.getState(); st != StateError {
+		t.Fatalf("post-heartbeat state = %s, want error", st)
+	}
+}

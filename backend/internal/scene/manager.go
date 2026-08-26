@@ -1,0 +1,445 @@
+package scene
+
+import (
+	"context"
+	"encoding/binary"
+	"log/slog"
+	"sync"
+	"time"
+
+	"arclamp/internal/room"
+	"arclamp/internal/sink"
+	"arclamp/internal/state"
+)
+
+// Pump interval and heartbeat TTL (§5.2).
+const (
+	pumpInterval = 10 * time.Millisecond
+	HeartbeatTTL = 3 * time.Second
+)
+
+// Manager is the orchestrator core: the scene graph, per-node sandbox workers,
+// intermediate mailboxes, the roomtone tick, and the sink fanout (§8, §9).
+type Manager struct {
+	sd         *state.Config
+	layout     *state.Layout
+	layoutRaw  []byte
+	sandboxBin string
+	prelude    func() string
+	Logger     *slog.Logger
+	HKTTL      time.Duration
+
+	rt *room.RoomTone
+
+	nextID int64
+
+	mu        sync.Mutex
+	nodes     []*node
+	boxes     []*Mailbox
+	sinkChans []chan *state.State
+	sinkDefs  []sink.Sink
+
+	ctx        context.Context
+	cancel     context.CancelFunc
+	sinkCtx    context.Context
+	sinkCancel context.CancelFunc
+	wg         sync.WaitGroup
+	StopGrace  time.Duration
+}
+
+// New constructs the manager; call Run(ctx) afterwards.
+func New(cfg *state.Config, configRaw []byte, sandboxBin string, prel func() string, logger *slog.Logger) *Manager {
+	sinkCtx, sinkCancel := context.WithCancel(context.Background())
+	m := &Manager{
+		sd:         cfg,
+		layout:     state.LayoutFromConfig(cfg),
+		layoutRaw:  configRaw,
+		sandboxBin: sandboxBin,
+		prelude:    prel,
+		Logger:     logger,
+		HKTTL:      HeartbeatTTL,
+		rt:         room.New(cfg),
+		nextID:     1,
+		ctx:        context.Background(),
+		sinkCtx:    sinkCtx,
+		sinkCancel: sinkCancel,
+		StopGrace:  time.Second,
+	}
+	roomNode := newRoom()
+	m.nodes = []*node{roomNode}
+	m.boxes = []*Mailbox{{}}
+	return m
+}
+
+// Accessors.
+func (m *Manager) Layout() *state.Layout    { return m.layout }
+func (m *Manager) Config() *state.Config    { return m.sd }
+func (m *Manager) RoomTone() *room.RoomTone { return m.rt }
+
+func (m *Manager) layoutRawBytes() []byte { return m.layoutRaw }
+
+// packState packs a state into the shared layout wire bytes.
+func (m *Manager) packState(st *state.State) ([]byte, error) {
+	return state.Pack(st, m.layout)
+}
+
+// scriptPayload composes SET_SCRIPT (§7.2): shader_id (u32 LE), then the
+// script string (u32 LE inner length-prefix) + prelude, then an optional
+// initial_state. The initial_state is the current upstream mailbox, packed
+// §7.3, so a freshly spawned shader starts from the live scene instead of
+// waiting for its first STATE frame.
+func (m *Manager) scriptPayload(n *node) []byte {
+	combined := m.prelude() + "\n" + n.script
+	hdr := make([]byte, 8)
+	binary.LittleEndian.PutUint32(hdr[0:], uint32(n.id))
+	binary.LittleEndian.PutUint32(hdr[4:], uint32(len(combined)))
+	buf := append(hdr, []byte(combined)...)
+
+	var init []byte
+	if in := n.in.Load(); in != nil {
+		if st, _ := in.Get(); st != nil {
+			if p, err := m.packState(st); err == nil {
+				init = p
+			}
+		}
+	}
+	if len(init) == 0 {
+		return append(buf, 0) // no initial_state
+	}
+	buf = append(buf, 1)
+	var l [4]byte
+	binary.LittleEndian.PutUint32(l[:], uint32(len(init)))
+	return append(append(buf, l[:]...), init...)
+}
+
+// Run starts the pump and worker goroutines, then blocks until ctx done.
+func (m *Manager) Run(ctx context.Context) {
+	m.ctx, m.cancel = context.WithCancel(ctx)
+	m.rebuildMailboxes()
+	go m.pump()
+	m.mu.Lock()
+	for _, n := range m.nodes {
+		if !n.isRoom {
+			startWorker(m, n)
+		}
+	}
+	m.mu.Unlock()
+	<-ctx.Done()
+	m.shutdown()
+	m.mu.Lock()
+	m.wg.Wait()
+	m.mu.Unlock()
+	m.sinkCancel()
+	m.cancel()
+}
+
+// RestartAll sends a restart to every sandbox so a reloaded prelude reaches
+// each shader (§5.6).
+func (m *Manager) RestartAll() {
+	m.mu.Lock()
+	for _, n := range m.nodes {
+		if !n.isRoom && n.w != nil {
+			n.w.sendCmd(cmdRestart)
+		}
+	}
+	m.mu.Unlock()
+}
+
+// RegisterSink subscribes a sink to the final scene state stream.
+func (m *Manager) RegisterSink(s sink.Sink) {
+	ch := make(chan *state.State, 4)
+	m.mu.Lock()
+	m.sinkDefs = append(m.sinkDefs, s)
+	m.sinkChans = append(m.sinkChans, ch)
+	m.mu.Unlock()
+	// Sinks use their own context so shutdown can cancel them (draining the
+	// websocket hub) independently of worker teardown.
+	go s.Run(m.sinkCtx, ch)
+}
+
+// shutdown asks every worker to stop its process.
+func (m *Manager) shutdown() {
+	m.mu.Lock()
+	for _, n := range m.nodes {
+		if !n.isRoom && n.w != nil {
+			n.w.sendCmd(cmdStop)
+		}
+	}
+	m.mu.Unlock()
+}
+
+// pump is the governing tick: roomtone -> mailbox 0 (fresh), bridge muted/error
+// nodes, and fan the final state to every sink (latest-value).
+func (m *Manager) pump() {
+	ticker := time.NewTicker(pumpInterval)
+	defer ticker.Stop()
+	lastSeq := uint64(0)
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case now := <-ticker.C:
+			m.roomTick(now, &lastSeq)
+		}
+	}
+}
+
+func (m *Manager) roomTick(now time.Time, lastSeq *uint64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.boxes[0].Set(m.rt.State(now.UnixMilli()))
+	n := len(m.nodes)
+	for i := 1; i < n; i++ {
+		nd := m.nodes[i]
+		if nd.muted.Load() || nd.getState() == StateError || nd.getState() == StateRestarting {
+			if in := nd.in.Load(); in != nil {
+				if st, _ := in.Get(); st != nil {
+					nd.out.Load().Set(st)
+				}
+			}
+		}
+	}
+	if n > 0 {
+		if final, seq := m.boxes[n-1].Get(); final != nil {
+			if seq != *lastSeq {
+				*lastSeq = seq
+				for _, ch := range m.sinkChans {
+					select {
+					case ch <- final:
+					default:
+						<-ch
+						ch <- final
+					}
+				}
+			}
+		} else {
+			*lastSeq = 0
+		}
+	}
+}
+
+// rebuildMailboxes rewires in/out pointers after a topology change.
+func (m *Manager) rebuildMailboxes() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.rebuildMailboxesLocked()
+}
+
+func (m *Manager) rebuildMailboxesLocked() {
+	for i := range m.nodes {
+		var in *Mailbox
+		if i > 0 {
+			in = m.boxes[i-1]
+		}
+		m.nodes[i].in.Store(in)
+		m.nodes[i].out.Store(m.boxes[i])
+	}
+}
+
+// --- worker callbacks ---
+
+func (m *Manager) handleStateResp(n *node, payload []byte) {
+	if n.muted.Load() {
+		// Muted shaders are a pipeline bypass (§8.1/§8.2): their output is
+		// discarded at the mailbox. The pump already bridges upstream into
+		// this node's output mailbox, so a late-arriving own-state must never
+		// overwrite it. The node still executes, so report it running.
+		n.setState(StateRunning)
+		return
+	}
+	st, err := state.Unpack(payload, m.layout)
+	if err != nil {
+		m.Logger.Warn("unpack state", "shader", n.id, "err", err)
+		return
+	}
+	state.Complete(st, m.layout)
+	n.out.Load().Set(st)
+	n.setState(StateRunning)
+}
+
+func (m *Manager) handleError(n *node, msg string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.Logger.Warn("shader error", "shader", n.id, "msg", msg)
+	n.setErr(msg)
+	n.setState(StateError)
+	if n.lkg != "" && n.script != n.lkg {
+		m.Logger.Warn("rollback shader", "shader", n.id)
+		n.script = n.lkg
+		if n.w != nil {
+			n.w.sendCmd(cmdSetScript)
+		}
+	}
+}
+
+func (m *Manager) onSandboxExit(n *node) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n.setState(StateRestarting)
+	if n.w != nil {
+		n.w.sendCmd(cmdRestart)
+	}
+}
+
+// --- topology operations ---
+
+func (m *Manager) nodeAt(id int64) *node {
+	for _, n := range m.nodes {
+		if n.id == id {
+			return n
+		}
+	}
+	return nil
+}
+
+// AddShader inserts a shader at the given position and starts its worker.
+func (m *Manager) AddShader(script string, position int, user string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sid := m.nextID
+	m.nextID++
+	n := newNode(sid, user)
+	n.script = script
+	if position < 1 {
+		position = 1
+	}
+	if position > len(m.nodes) {
+		position = len(m.nodes)
+	}
+	newBoxes := make([]*Mailbox, len(m.nodes)+1)
+	copy(newBoxes, m.boxes[:position])
+	newBoxes[position] = &Mailbox{}
+	copy(newBoxes[position+1:], m.boxes[position:])
+	m.boxes = newBoxes
+
+	its := make([]*node, 0, len(m.nodes)+1)
+	its = append(its, m.nodes[:position]...)
+	its = append(its, n)
+	its = append(its, m.nodes[position:]...)
+	m.nodes = its
+	m.rebuildMailboxesLocked()
+	startWorker(m, n)
+	return sid, nil
+}
+
+// DeleteShader removes a shader (roomtone cannot be removed).
+func (m *Manager) DeleteShader(id int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idx := m.indexOf(id)
+	if idx < 0 || m.nodes[idx].isRoom {
+		return false
+	}
+	n := m.nodes[idx]
+	if n.w != nil {
+		n.w.sendCmd(cmdStop)
+	}
+	m.nodes = removeNodeAt(m.nodes, idx)
+	m.boxes = append(m.boxes[:idx], m.boxes[idx+1:]...)
+	m.rebuildMailboxesLocked()
+	return true
+}
+
+// DeleteAll removes every non-room shader.
+func (m *Manager) DeleteAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var keep []*node
+	for _, n := range m.nodes {
+		if n.isRoom {
+			keep = append(keep, n)
+		} else if n.w != nil {
+			n.w.sendCmd(cmdStop)
+		}
+	}
+	m.nodes = keep
+	m.boxes = []*Mailbox{{}}
+	m.rebuildMailboxesLocked()
+}
+
+// MoveShader moves a shader to an absolute position.
+// MoveShader moves a shader to an absolute position, returning the old and
+// new positions (for audit) and whether the node exists.
+func (m *Manager) MoveShader(id int64, position int) (int, int, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	idx := m.indexOf(id)
+	if idx < 0 || m.nodes[idx].isRoom {
+		return 0, 0, false
+	}
+	if position < 1 {
+		position = 1
+	}
+	if position >= len(m.nodes) {
+		position = len(m.nodes) - 1
+	}
+	if idx == position {
+		return idx, position, true
+	}
+	n := m.nodes[idx]
+	m.nodes = removeNodeAt(m.nodes, idx)
+	m.nodes = insertNode(m.nodes, position, n)
+	m.rebuildMailboxesLocked()
+	return idx, position, true
+}
+
+// Len returns the number of scene nodes (roomtone included).
+func (m *Manager) Len() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.nodes)
+}
+
+// SetScript updates a shader's script (the previous one becomes its LKG).
+func (m *Manager) SetScript(id int64, script string, user string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := m.nodeAt(id)
+	if n == nil || n.isRoom {
+		return false
+	}
+	if n.script != "" {
+		n.lkg = n.script
+	}
+	n.script = script
+	n.setModified(user)
+	if n.w != nil {
+		n.w.sendCmd(cmdSetScript)
+	} else {
+		startWorker(m, n)
+	}
+	return true
+}
+
+// SetMuted toggles a shader's mute (roomtone rejected).
+func (m *Manager) SetMuted(id int64, muted bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := m.nodeAt(id)
+	if n == nil || n.isRoom {
+		return false
+	}
+	n.muted.Store(muted)
+	return true
+}
+
+func (m *Manager) indexOf(id int64) int {
+	for i, n := range m.nodes {
+		if n.id == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func removeNodeAt(nodes []*node, i int) []*node {
+	out := append([]*node{}, nodes[:i]...)
+	return append(out, nodes[i+1:]...)
+}
+
+func insertNode(nodes []*node, i int, n *node) []*node {
+	out := make([]*node, 0, len(nodes)+1)
+	out = append(out, nodes[:i]...)
+	out = append(out, n)
+	return append(out, nodes[i:]...)
+}

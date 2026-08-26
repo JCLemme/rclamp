@@ -1,0 +1,248 @@
+package state
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+)
+
+// FormatRev is the packed-state payload revision magic (§7.3). Bumping it is
+// a coordinated format change across every sandbox and the websocket sink.
+const FormatRev uint16 = 1
+
+// Layout is the name<->ordinal channel mapping plus id width, fixed per
+// process by the config. Names never ride the wire; the layout resolves them.
+type Layout struct {
+	IDWidth int
+	Lights  map[int]ChannelSet
+	// IDOrder is the config's light id order (used for blank-state building).
+	IDOrder []int
+}
+
+// ChannelSet is the ordered channels of one light.
+type ChannelSet struct {
+	Names []string
+	Order map[string]int
+}
+
+func (cs ChannelSet) mask(channels map[string]uint8) uint8 {
+	var m uint8
+	for _, name := range cs.Names {
+		if _, ok := channels[name]; ok {
+			m |= 1 << cs.Order[name]
+		}
+	}
+	return m
+}
+
+// LayoutFromConfig builds a Layout from the physical config.
+func LayoutFromConfig(c *Config) *Layout {
+	l := &Layout{
+		IDWidth: c.IDWidth,
+		Lights:  make(map[int]ChannelSet, len(c.Lights)),
+	}
+	for _, lc := range c.Lights {
+		cs := ChannelSet{Names: lc.Channels.Names, Order: make(map[string]int, len(lc.Channels.Names))}
+		for i, name := range lc.Channels.Names {
+			cs.Order[name] = i
+		}
+		l.Lights[lc.ID] = cs
+		l.IDOrder = append(l.IDOrder, lc.ID)
+	}
+	return l
+}
+
+// LightState is one light's channel-name -> 8-bit value map.
+type LightState struct {
+	ID       int
+	Channels map[string]uint8
+}
+
+// State is the full light state flowing through the pipeline. A State that
+// reaches a sink or shader is *complete*: every light, every channel present
+// (defaults filled with 0).
+type State struct {
+	InitialTime int64
+	Lights      []LightState
+}
+
+// NewBlankState builds a complete state where every layout light/channel is
+// present. Channel names in global are applied to every light that defines
+// them; unnamed channels default to 0. Per-light overrides supersede.
+func NewBlankState(cfg *Config, initialTime int64, global map[string]uint8, perLight map[int]map[string]uint8) *State {
+	s := &State{InitialTime: initialTime}
+	for _, lc := range cfg.Lights {
+		ls := LightState{ID: lc.ID, Channels: make(map[string]uint8, len(lc.Channels.Names))}
+		for _, name := range lc.Channels.Names {
+			ls.Channels[name] = 0
+		}
+		for _, name := range lc.Channels.Names {
+			if v, ok := global[name]; ok {
+				ls.Channels[name] = v
+			}
+		}
+		if over, ok := perLight[lc.ID]; ok {
+			for _, name := range lc.Channels.Names {
+				if v, ok := over[name]; ok {
+					ls.Channels[name] = v
+				}
+			}
+		}
+		s.Lights = append(s.Lights, ls)
+	}
+	return s
+}
+
+// Complete ensures every state represents every light and every channel that
+// exists in the layout; missing channels (and unknown lights) default to 0.
+// Called on every incoming producer output and every shader return.
+func Complete(s *State, layout *Layout) {
+	byID := make(map[int]int, len(s.Lights))
+	for i, ls := range s.Lights {
+		byID[ls.ID] = i
+	}
+	// Rebuild in layout order to keep ordering stable.
+	ordered := make([]LightState, 0, len(layout.IDOrder))
+	for _, id := range layout.IDOrder {
+		cs, ok := layout.Lights[id]
+		if !ok {
+			continue
+		}
+		var ch map[string]uint8
+		if i, ok := byID[id]; ok {
+			ch = s.Lights[i].Channels
+		}
+		ls := LightState{ID: id, Channels: make(map[string]uint8, len(cs.Names))}
+		for _, name := range cs.Names {
+			if ch != nil {
+				if v, ok := ch[name]; ok {
+					ls.Channels[name] = v
+					continue
+				}
+			}
+			ls.Channels[name] = 0
+		}
+		ordered = append(ordered, ls)
+	}
+	s.Lights = ordered
+}
+
+// ToJSObject builds the name-keyed object graph a shader sees (§7.4):
+// { initial_time, lights: [ { id, channels: { name: value } } ] }.
+func (s *State) ToJSObject(layout *Layout) map[string]any {
+	lights := make([]map[string]any, 0, len(s.Lights))
+	for _, ls := range s.Lights {
+		ch := make(map[string]any, len(ls.Channels))
+		for name, v := range ls.Channels {
+			ch[name] = int(v)
+		}
+		lights = append(lights, map[string]any{"id": ls.ID, "channels": ch})
+	}
+	return map[string]any{
+		"initial_time": s.InitialTime,
+		"lights":       lights,
+	}
+}
+
+// Pack encodes a State into the §7.3 wire payload given a layout.
+// Pack encodes a State into the §7.3 wire payload given a layout. Unknown
+// light ids (absent from the layout) are dropped, and the header's
+// light_count is built from what is actually serialized — so a shader
+// returning a phantom id can never advertise N lights while writing fewer and
+// desync Unpack's strict read.
+func Pack(s *State, layout *Layout) ([]byte, error) {
+	buf := make([]byte, 0, 192)
+	var n int
+	var idbuf [2]byte
+	for _, ls := range s.Lights {
+		cs, ok := layout.Lights[ls.ID]
+		if !ok {
+			continue
+		}
+		switch layout.IDWidth {
+		case 1:
+			buf = append(buf, byte(ls.ID&0xff))
+		case 2:
+			binary.LittleEndian.PutUint16(idbuf[:], uint16(ls.ID))
+			buf = append(buf, idbuf[0], idbuf[1])
+		default:
+			return nil, fmt.Errorf("bad id width %d", layout.IDWidth)
+		}
+		buf = append(buf, cs.mask(ls.Channels))
+		for _, name := range cs.Names {
+			if _, ok := ls.Channels[name]; ok {
+				buf = append(buf, ls.Channels[name])
+			}
+		}
+		n++
+	}
+	head := make([]byte, 12)
+	binary.LittleEndian.PutUint64(head[0:], uint64(s.InitialTime))
+	binary.LittleEndian.PutUint16(head[8:], uint16(n))
+	binary.LittleEndian.PutUint16(head[10:], FormatRev)
+	return append(head, buf...), nil
+}
+
+// Unpack decodes a §7.3 payload into a State using the layout to name channels.
+func Unpack(buf []byte, layout *Layout) (*State, error) {
+	if len(buf) < 12 {
+		return nil, errors.New("state payload too short")
+	}
+	s := &State{
+		InitialTime: int64(binary.LittleEndian.Uint64(buf[0:])),
+	}
+	n := int(binary.LittleEndian.Uint16(buf[8:]))
+	if rev := binary.LittleEndian.Uint16(buf[10:]); rev != FormatRev {
+		return nil, fmt.Errorf("format_rev %d != magic %d", rev, FormatRev)
+	}
+	off := 12
+	for i := 0; i < n; i++ {
+		var id int
+		switch layout.IDWidth {
+		case 1:
+			if off >= len(buf) {
+				return nil, errors.New("truncated light id")
+			}
+			id = int(buf[off])
+			off++
+		case 2:
+			if off+2 > len(buf) {
+				return nil, errors.New("truncated light id")
+			}
+			id = int(binary.LittleEndian.Uint16(buf[off:]))
+			off += 2
+		default:
+			return nil, fmt.Errorf("bad id width %d", layout.IDWidth)
+		}
+		if off >= len(buf) {
+			return nil, errors.New("truncated chan mask")
+		}
+		mask := buf[off]
+		off++
+		cs, ok := layout.Lights[id]
+		if !ok {
+			for b := 0; b < 8; b++ {
+				if mask&(1<<b) != 0 {
+					off++
+				}
+			}
+			continue
+		}
+		ls := LightState{ID: id, Channels: make(map[string]uint8, len(cs.Names))}
+		for b := 0; b < 8; b++ {
+			if mask&(1<<b) == 0 {
+				continue
+			}
+			if off >= len(buf) {
+				return nil, fmt.Errorf("truncated channel value for light %d", id)
+			}
+
+			if b < len(cs.Names) {
+				ls.Channels[cs.Names[b]] = buf[off]
+			}
+			off++
+		}
+		s.Lights = append(s.Lights, ls)
+	}
+	return s, nil
+}

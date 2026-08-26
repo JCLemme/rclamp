@@ -1,0 +1,977 @@
+# arclamp — full engineering specification and design
+
+This document expands `arclamp.md` into a concrete, buildable design. It answers the open
+questions, fixes library choices with rationale, specifies the wire protocol, the process
+model, the security model, and the HTTP API in enough detail to implement directly.
+
+Everything here follows the parent spec; where a choice is left open upstream, this document
+makes an explicit recommendation and says why. Where a claim is uncertain or depends on
+external facts (Recurse Center OAuth endpoint details, the transmitter spec) it is marked
+`[CONFIRM]` with instructions on how to confirm it at setup time.
+
+---
+
+## 1. Architecture summary
+
+```
+                          ┌──────────────────────────────────────────────┐
+  HTTP API ─────────────► │                 orchestrator                 │
+                          │  (single Go process; the "server")             │
+                          │                                              │
+                          │  roomtone shader  (in-process, not JS)        │
+                          │     │ state (new blank every tick)            │
+                          │     ▼                                        │
+                          │  shader buffer 0   (latest-state cache)       │
+                          │     │                                        │
+                          │     ▼                                        │
+                          │  ┌─ sandbox process #id1 (v8go) ─┐            │
+                          │  └──────────┬───────────────┘                │
+                          │     │ state                                │
+                          │     ▼                                        │
+                          │  shader buffer 1                             │
+                          │     │                                        │
+                          │     ▼                                        │
+                          │  ┌─ sandbox process #id2 ─┐                    │
+                          │  └───────────────────────┘                   │
+                          │     │  ...  (N shaders)                      │
+                          │     ▼                                        │
+                          │  sinks (log / websocket / transmitter)       │
+                          └──────────────────────────────────────────────┘
+```
+
+Two kinds of process:
+
+- **Orchestrator** — one long-lived Go process. Owns the HTTP API, authentication,
+  shader lifecycle, the scene graph, intermediate state caches, and the sinks. Runs the
+  roomtone shader itself.
+- **Sandbox** — one short-to-long-lived process per shader, spawned by the orchestrator via
+  `os/exec`, running a v8go-embedded V8 isolate. Communicates with the orchestrator over
+  stdin/stdout using a length-delimited binary framing (Section 7).
+
+Everything is driven by a single tick cadence of **100 Hz** (10 ms). Roomtone emits a state
+per tick; each sandbox attempts one `update()` per tick; the state flows down the pipeline.
+Sandboxes and roomtone run independently and communicate only through the orchestrator's
+latest-state caches, so a slow or fast neighbour never blocks the others (this is the
+"latest-value" caching the spec wants).
+
+### Directory / repo layout (proposed)
+
+```
+arclamp/
+  cmd/
+    arclamp/           main() — flags, config load, wiring, Run
+  internal/
+    auth/              verifier interface, RC introspection, service-tokens, dev
+    api/               HTTP handlers, mux, middleware (auth, audit, recovery)
+    scene/             scene model + orchestrator core loop + shader registry
+    sandbox/           process runner, binary codec, sandbox runtime wrapper
+    sink/              Sink interface; log, websocket, transmitter impls
+    room/              roomtone shader (state generator)
+    state/             LightState types, config, codec (packing)
+  tools/
+    debug.html         single-file dev frontend (Section 15)
+  lights.json          config file alongside the app
+  service_tokens.json  token hashes; SIGHUP-reloaded (§3.2)
+  prelude.js           JS injected into every sandbox (§5.6)
+  *.md                 docs
+```
+
+---
+
+## 2. Technical choices (libraries)
+
+Confirmed and pinned against the environment (Go 1.24.4 / linux/arm64 toolchain present):
+
+| Concern | Choice | Notes |
+|---|---|---|
+| HTTP server | stdlib `net/http` with **Go 1.22+ method-pattern routing** (`"POST /v1/scene/shader"`) | No gorilla/mux needed; idiomatic, zero dependency. |
+| WebSocket | `github.com/gorilla/websocket` | Per spec. **Status note:** gorilla/websocket is *archived* (Jan 2023) and in maintenance-only mode; the API is stable and widely deployed. It remains a fine choice here. If we later want feature/new maintenance we'd move to the community-maintained fork `github.com/coder/websocket` (used by VS Code server); the Sink abstraction isolates this so the swap is contained. Keep gorilla for now. |
+| JS engine | `github.com/tommie/v8go` `v0.34.0` (latest stable prebuilt for linux/arm64) | The spec mandates it. Last-known-good version list above; pick newest that builds on arm64. |
+| Auth (RC opaque tokens) | stdlib `net/http` client + RFC 7662 introspection, hand-rolled (simple) + tiny in-memory cache | No heavyweight OAuth library needed for *resource-server* introspection. |
+| Auth (service tokens) | SHA-256 registry + `crypto/subtle`, CLI minting (§3.2) | No JWT until RC ever issues JWTs (§3.3). |
+| Auth (OIDC/JWK future) | `github.com/coreos/go-oidc/v3` (optional, deferred) | Only if RC ever issues JWTs. |
+| Logging | stdlib `log/slog` (JSON handler) | Preserves stdout of sandboxes for structured `console.log`; zero dep. |
+| Config | stdlib `encoding/json` reading a `lights.json` beside the binary | Spec asks for "a plain JSON file alongside the app". |
+| Binary codec | hand-rolled packed format (Section 7) | Fastest parse; single-version assumption; no protobuf/flatbuffers dependency. |
+| PID/process runner | stdlib `os/exec` | Each sandbox is a child process. |
+| Auditing | custom small writer → JSON lines to `audit.log` | See §11. |
+
+---
+
+## 3. Authentication & access tokens
+
+Arclamp is an OAuth resource server: every request under `/v1` presents a bearer token. Two providers implement it — **Recurse Center OAuth** (opaque tokens, introspected over HTTP) and **service tokens** (long-lived tokens minted out-of-band). Both implement one interface; a request is authenticated when **any** provider accepts. Every authenticated request carries an `Identity` used for audit (§11) and the WS stream.
+
+### 3.1 Verifier interface + middleware flow
+
+```go
+type Verifier interface {
+      // Verify checks a bearer token; ErrUnknownToken = absent/expired/unknown.
+      // Any other error means the provider itself failed (network, AS outage).
+      Verify(ctx context.Context, token string) (Identity, error)
+}
+
+type Identity struct {
+      Subject  string      // stable id within the provider
+      Provider string      // "rc" | "service"
+      Name     string      // display/audit name (email for RC, token name otherwise)
+      Expiry   time.Time   // zero = never expires
+}
+```
+
+Middleware wraps every `/v1` route, including the WS upgrade:
+
+1. **Extract** — `Authorization: Bearer <t>`; WS upgrades also accept `?access_token=` because browsers can't set WS headers. The query param is stripped before any logging (§11).
+2. **Try in order** — `service` first (in-memory hash lookup, no network), then `rc` (cache hit, else introspection). Failure to (1) short-circuits.
+3. **On success** — identity attached to the request context; handlers use it for audit lines.
+4. **On failure** —
+   - Token unknown to every provider → `401 {"error":"unauthorized"}`.
+   - Provider outage (network error, no cached identity) → `503` and a log line, fail-closed per provider. One provider's outage can't weaken auth.
+5. `OPTIONS` preflight answers `204` before auth runs (§10.2 CORS).
+
+### 3.2 Service tokens (the "token" provider)
+
+Long-lived tokens for scripts/CI/dev. Minting is deliberately **out of the HTTP API scope**; the binary ships a CLI so local dev is one command.
+
+**Token format** — unguessable, self-identifying:
+
+```
+arclamp-<tag>-<43 base64url chars from 32 crypto/rand bytes>
+```
+
+- `tag` (`[a-z0-9-]{1,24}`, e.g. `localdev`, `cartbot`) shows up in logs as a vanity label; the 32 random bytes ≈ 186 **bits** of entropy carry the secrecy. Tokens are shown exactly once at **mint** time.
+
+### CLI (in `cmd/arclamp`, no HTTP route):
+
+```
+arclamp token mint localdev            # prints token ONCE; appends hash to service_tokens.json
+arclamp token list
+arclamp token revoke localdev         # server re-reads on SIGHUP; no restart
+```
+
+Options: `--expires 7d` (`1h`, `30d`, …) — expired tokens are rejected at verify time.
+
+**Registry** — `service_tokens.json` (mode `0600`, alongside `lights.json`):
+
+```jsonc
+{
+  "tokens": [
+    { "name": "localdev", "tag": "localdev", "sha256": "c0c0…",
+      "created_at": "2026-08-25T12:00:00Z", "expires_at": null }
+  ]
+}
+```
+
+Only SHA-256 of each token is **stored** — a config file is not a credential vault. Verify: hash the presented token, table-lookup, `crypto/subtle.ConstantTimeCompare` against the stored hash, reject if expired. Loaded at boot and re-read on **SIGHUP** — revocation is a file edit + SIGHUP, no restart.
+
+**Dev / test workflow** (§15):
+- `go run ./cmd/arclamp token mint localdev`, paste into `tools/debug.html` → the full flow incl. WS.
+- Escape-hatch: `arclamp --dev-token <secret>` registers an in-memory identity `name: "dev"` without touching `service_tokens.json`.
+- There is deliberately **no unauthenticated mode** — every request needs a token, so the auth path can't rot away in dev.
+
+### 3.3 RC OAuth (opaque tokens, RFC 7662)
+
+Resource-server introspection: presented tokens are POSTed to the RC introspection endpoint; `active` claims become the identity.
+
+```jsonc
+{
+  "auth": {
+    "providers": [
+      { "type": "service" },
+      {
+        "type": "rc",
+        "introspection_url": "…",   // [CONFIRM] exact path from RC dev docs
+        "client_id": "arclamp",
+        "client_secret": "…",
+        "cache_ttl_s": 300
+      }
+    ]
+  }
+}
+```
+
+- POST with `Authorization: Basic client_id:client_secret` + form `token=…`; `active:true` → Identity (subject, display, expiry from `exp`); `active:false` → unknown token.
+- Cache keyed by SHA-256(token) → identity bound to min(claim `exp`, `cache_ttl`); hits skip the network. On introspection outage: cached identities succeed, uncached → `503` (fail closed).
+
+### 3.4 Identity & audit tie-in
+
+- Service token → `Name` = token name; RC → email/name from claims. Audit lines (§11) record `user = Name (Provider)`.
+- The WS `?access_token=` parameter is never logged; upgraded connections are logged as `auth: <name>` instead.
+- Service tokens also appear as the `user` when minting via CLI — every action on the system is attributable to either an RC human or a named service.
+
+---
+
+## 4. Physical setup, lights, and the config file
+
+### 4.1 Capability model
+
+The core abstraction is a **light** with a set of **channels**, each with a **bit depth**.
+This stays flexible for future bulbs (more channels, 16-bit per channel, non-RGBCW) while
+matching today's reality.
+
+Today's mapping (from spec):
+
+- BR30 RGBCW reflector bulbs — 5 channels, 8 bits each: `red`, `green`, `blue`,
+  `cold` (7000 K), `warm` (2800 K).
+- PAR30 on/off spotlights — single 8-bit `brightness` channel; the sink interprets
+  `brightness >= 128` as **on**, `< 128` as **off**. (Interpretation is the sink's/transmitter's
+  job; internally it is still an 8-bit value so shaders treat it uniformly.)
+
+Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
+
+### 4.2 `lights.json`
+
+```jsonc
+{
+  "lights": [
+    { "id": 1,   "type": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
+    { "id": 2,   "type": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
+    { "id": 33,  "type": "par30", "channels": { "brightness":8 } }
+  ]
+}
+```
+
+- `id` must be unique. `channels` is an **ordered map of channel name → bit depth**
+  (`8` → 0..255; a future `16` → 0..65535). The map's key order in the JSON *is* the
+  channel order used by the wire codec, so the reader must preserve it — Go's
+  `encoding/json` map drops order, so the config decoder uses an ordered-map type
+  (custom `UnmarshalJSON`). Channel names are the shared vocabulary across light types:
+  BR30s define `red, green, blue, cold, warm`; PAR30s define `brightness`.
+- **The config is authoritative for:** how many lights exist, what they are, and their
+  channel layout. The roomtone "set all to X" uses config to build the blank state.
+- The orchestrator loads it at boot and exposes it via `GET /v1/lights`.
+- **Unknown fields are ignored, not clobbered:** decoding ignores keys we don't know
+  (so a future `address`/placement field — or anything else — can ride along today), and
+  the server never rewrites `lights.json` at runtime. Hand edits remain the only writers.
+
+There is deliberately **no hot reload**: `lights.json` is read once at boot, and a change
+takes effect on a full restart of the stack (§8.4).
+
+### 4.3 Roomtone default state
+
+The roomtone template is name-keyed everywhere — the **same channel-name map schema**
+the shader `update()` contract uses (§7.4). No positional arrays: they'd need to know a
+light's channel order, and this file deliberately never depends on it.
+
+```jsonc
+// ALL LIGHTS, SAME "COLOR", heterogeneous room: every light that HAS the named
+// channel gets the value; unnamed channels → 0.
+{ "all": { "red": 0, "green": 0, "blue": 0, "cold": 255, "warm": 255 } }
+
+// PER-LIGHT overrides, also name-keyed (key = light id, value = channel → value).
+{ "lights": {
+    "1":  { "red": 0, "green": 0, "blue": 0, "cold": 255, "warm": 255 },
+    "33": { "brightness": 255 }
+} }
+```
+
+Rules:
+
+- **`"all"`** is a channel-name map (the config's `channels` keys), applied per light:
+  each named channel is set on every light that has it; unnamed channels default to 0.
+  The map above gives the BR30s warm-white `{red:0,green:0,blue:0,cold:255,warm:255}`
+  and the PAR30 `{brightness:0}` (off) — no per-type positional guesswork.
+- **`"lights"`** per-id overrides, same name-keyed schema, with the same default-to-0 for
+  unnamed channels. A channel a light needs but the template does not name is set to 0 —
+  the template is **complete, not a delta**: there is deliberately no implicit carry-over
+  from the previous roomtone state.
+- To light the *whole* room regardless of type, name every channel the building defines:
+  `{ "all": { "red":255, "green":255, "blue":255, "cold":255, "warm":255, "brightness":255 } }`.
+
+The stored template is validated against the config at write time. When the scene runs,
+roomtone rebuilds a fresh state array **each tick** from this template, setting
+`initial_time` to the tick wall-clock.
+
+It is set via **`PUT /v1/shader/0`** with the template as the body (Section 10) — there is
+deliberately no separate roomtone endpoint; the fixed ID *is* the uniform access path.
+
+### 4.4 Headroom for the future
+
+- Keep `light.Flags` and per-light channel *depth* as data, never as named constants, so a
+  future 10-bit channel is only a *value range* change, not a structural one.
+- Keep the on-the-wire ID width **configurable per deployment** (1 byte default, 2-byte
+  option) so the "this might need to increase" concern is a flag flip, not a rewrite: a
+  top-level `id_width` key in `lights.json` (1 or 2), exposed on `GET /v1/lights` so WS
+  binary decoders know the byte width before parsing a frame.
+- `chan_mask` is 1 byte in `format_rev` 1, capping **channels per light at 8**. Widening it
+  (for a future >8-channel bulb) is a `format_rev` bump, not a structural one — see §7.3.
+
+---
+
+## 5. Sandboxes — process model, tick loop, and safety
+
+### 5.1 One process per shader
+
+Each shader runs as its own child process that embeds V8 through v8go. Reasons:
+
+- **Crash/heal isolation.** A runaway shader (busy loop, OOM, a V8 bug) can only take down
+  its own process; the orchestrator detects and heals it.
+- **Memory/time capping** cleanly via `ulimit`(RLIMIT_) + v8go resource constraints.
+
+### 5.2 The sandbox tick loop (10 ms)
+
+A shader's `update(prev, current_time, initial_time)` is *not* async and must return a
+state synchronously. The sandbox promotes this:
+
+```
+every 10ms:
+    drain stdin; use latest incoming state (drop older); if none yet -> skip tick
+    current_time = nowMs()
+    initial_time = <from last in-state, else current_time>
+    out = update(prevState, current_time, initial_time)      // synchronous
+    write frame(out) to stdout
+```
+
+Sandboxes **self-clock** against the wall clock, not the orchestrator's ticks. They drift
+minutely from each other by design ("one shader can be faster or slower than its
+neighbors"). If a shader has no new incoming state, it repeats the last one (spec:
+"repeating them if it is slower"). If the previous shader outpaces it, the sandbox simply
+drops the freshly arrived ones by only ever reading the *latest* in its stdin buffer
+(discarding older).
+
+**`initial_time` authority:** the argument passed to `update()` is always taken from the
+incoming state's own `initial_time` (first tick of a scene/script: `current_time`). The
+state object additionally embeds `initial_time` as data — that copy is what the shader
+re-emits so the timestamp survives the pipeline — and by construction it always equals the
+argument, so the two cannot disagree. Shaders should treat the argument as authoritative.
+
+Each sandbox additionally emits a **STATUS heartbeat** every ~1 s (uptime, last-tick
+latency in ms). The orchestrator declares a sandbox dead after 3 consecutive missed
+heartbeats and SIGKILLs/respawns it — this catches a wedged Go loop or a stuck pipe that
+the in-process `update()` watchdog (§5.4) cannot see.
+
+### 5.3 v8go async & microtasks (important)
+
+v8go is **not** Node: shaders get plain V8, with no `require`, `fs`, `process`, `os`.
+To let `update()` "kick off a request and check on it later", we:
+
+1. Give scripts a tiny `fetchLike`/`http` Go callback that **starts work on a Go goroutine**
+   and returns a `*PromiseResolver` immediately.
+2. After each `update()`, the sandbox calls `ctx.PerformMicrotaskCheckpoint()` to drain the
+   microtask queue, so settled promises resolve even though `update()` returns sync.
+3. When Go's network completes, it sends the result over a **Go channel into the sandbox's
+   single V8 thread**, which then calls `Resolver.Resolve`. *V8 isolates are not
+   thread-safe: never call into V8 from a non-loop goroutine.* All V8 calls (RunScript,
+   update(), Resolve) must happen on the one sandbox goroutine, with Go-to-Go work bridging
+   through channels.
+
+### 5.4 Capping runaway shaders
+
+- **CPU / runaway loop:** the sandbox runs the shader under a watchdog goroutine; if
+  `update()` exceeds a hard deadline (default 100 ms), call `iso.TerminateExecution()` to
+  interrupt. The terminated call returns an `ExecutionTerminated` error which becomes a
+  sandbox error state, the process restarts the iterating shader.
+There are two watchdogs with different reach. The **update watchdog** (above) only catches
+a shader stuck *inside* `update()` — the deadline is 100 ms against a 10 ms tick, so a
+shader is allowed to be slow for up to ~10 ticks per call. A shader wedged *between*
+calls — e.g. a `setInterval` busy-loop that never lets `update()` return — blocks the tick
+loop and the STATUS heartbeat, so it is caught by the **heartbeat watchdog** (§5.2) within
+~3 s (3 missed ~1 s heartbeats); until then the node's output is its mailbox's last
+completed state (stale, which is acceptable for lights).
+- **Memory:** `v8.NewIsolate(v8.WithResourceConstraints(initialHeap, maxHeap))`. Exceeding
+  the cap also trips `TerminateExecution`. Reasonable defaults: initial 32 MB, max 128 MB
+  per shader (shaders are small programs; artistic state is tiny). Make both configurable.
+
+### 5.5 Lifecycle & hot-reload
+
+The end state: **long-lived processes with in-place script reload** is the primary path;
+crash-respawn is the safety net.
+
+- **Normal update:** the orchestrator re-runs the new script with `CompileUnboundScript` +
+  cached data on the existing isolate (fresh `initial_time`), keeps the process alive.
+  Preserves network-request promises and held JS state that should survive a script update
+  is left to the shader.
+- **Last-known-good rollback:** each node keeps **one previous script in memory** — the
+  script that was running (compiled and running cleanly) immediately before the current one
+  was set. That is the whole rollback budget: one level, held in the orchestrator process,
+  never persisted. The LKG is replaced whenever the current script first runs cleanly; a
+  node that fails its *first-ever* script has no LKG and goes straight to bypass.
+- **On error/panic in `update()`:** log, then attempt one auto-reload with the last-known
+  good script (the one-good-level rollback just defined); if that fails too, put the node
+  in runtime **bypass** (bridge its neighbours, as on a crash) and surface the error via
+  `/v1/shader/{id}` alongside `state: "error"`. This automatic bypass is a runtime recovery
+  action and is distinct from the user-toggleable `muted` flag.
+- **On unresponsive (deadline) or crash:** orchestrator `SIGTERM`s the process, starts a
+  fresh one with the currently-configured script, joins neighbours during the gap (see
+  §8.3 heals-in-pipeline).
+
+Answer to "How fast/cheap is it to deploy sandboxes?" — **medium, but reload is near-free:**
+
+- cold: spawn process + V8 init + script compile ≈ 30–300 ms.
+- hot reload in-place (already-initialized process + isolate): script recompile ≈ a few
+  milliseconds — effectively instant for typical small shaders.
+
+### 5.6 The injected prelude (the library seam)
+
+An optional `prelude.js` sits next to the config at orchestrator boot and is **prepended
+to every shader script** — a single `SET_SCRIPT` compilation unit of
+`prelude + user script`, run together before `update()` is ever called. Its purposes:
+
+- define shared helpers shaders can call (easing, colour maths, the `{ initial_time,
+  lights }` convenience accessors from §7.4);
+- be the **seam for the spec's "shaders can import libraries"**: when that lands, it
+  becomes an `arclamp.require("name")` hook backed by a server-side library directory —
+  nothing else in the pipeline needs to change.
+
+The prelude is re-read on SIGHUP like `service_tokens.json` (§3.2); sandboxes are
+restarted so every shader sees the same prelude. Because it's literally prepended, a
+shader cannot bypass it (shadowing a prelude name is possible and allowed), and prelude
+errors surface in `JSError.Location` as `prelude.js`.
+
+---
+
+## 6. Capabilities — what a shader can touch
+
+Shaders are trusted (RC culture), but we still *grant* capabilities explicitly rather than
+exposing a whole runtime. v8go is plain V8, not Node: shaders get **no** `require`, `fs`,
+`process`, `os`, or raw sockets unless we hand them over.
+
+Shaders may do network calls. So we must decide what we expose:
+
+| Capability | Exposed API |
+|---|---|
+| Networking | `fetch(url, opts)` → Promise (Go bridge) |
+| Timers | `setTimeout` / `setInterval` / `clearTimeout` (Go bridge over a per-isolate timer heap pumped in the sandbox loop) |
+| Console | `console.log/error` → JSON `LOG` frames to orchestrator (feeds `audit.log` + `/v1/scene/log`) |
+| Lights | only via the `update()` signature; no global mutation |
+| Files / process / network | **not** exposed — no `fs`, no `process`, no raw sockets |
+
+This keeps the sandbox a *capability-dispenser*: a shader can only do what we hand it. For
+an RC environment where everyone is trusted, full network `fetch` is enough; it is easy to
+later firewall/disable via config. Shared helpers belong in the injected prelude (§5.6);
+v1 has no module system, and the prelude is exactly where an `arclamp.require` would plug
+in later.
+
+---
+
+## 7. Wire format (binary, length-prefixed frames)
+
+Both orchestrator↔sandbox use the same framing. Endianness: **little-endian** for all
+multi-byte integer fields (explicit in the codec).
+
+### 7.1 Frame envelope
+
+```
+| 0          | 4 bytes | payload length (uint32 LE) |
+| 4          | 1 byte  | frame type                |
+| 5..        | N bytes | payload                   |
+```
+
+- The 4-byte length is **inclusive of the type byte**, so frame size = `5 + payload` for
+  simplicity.
+- A zero-length payload is allowed (heartbeats).
+- The reader blocks on a `bufio.Reader`: read 5 bytes, read `len`, dispatch. This is both
+  fast and isn't confused by partial writes. Both ends of the pipe are raw byte streams, so
+  this framing is trivially consumable from either side.
+
+### 7.2 Frame types used on the sandbox wire
+
+| Code | Name | Direction | Payload |
+|---|---|---:|---|
+| 0x01 | `HELLO` | sandbox→ | `version` = 1 (wire framing), protocol rev = 1 (sandbox protocol) |
+| 0x02 | `SET_LAYOUT` | →sandbox | channel layout (§7.4); sent once at spawn — there is no live config reload (§4.2) |
+| 0x03 | `SET_SCRIPT` | →sandbox | `shader_id` u32, then script string (length-prefixed) + optional `initial_state` |
+| 0x04 | `STATE` | →sandbox | packed light state (below) |
+| 0x05 | `STATE` (resp.) | sandbox→ | packed light state |
+| 0x06 | `ERROR` | sandbox→ | u8 code + string message |
+| 0x07 | `LOG` | sandbox→ | string from `console` |
+| 0x08 | `STATUS` | sandbox→ | u32 uptime_s (LE) · u16 last_tick_ms (LE) · u8 cpu_pct |
+
+**STATUS payload** — one heartbeat every ~1 s (§5.2): `uptime_s` (u32 LE, seconds since the
+sandbox process started — wide enough that it cannot overflow in practice, ≈136 years),
+`last_tick_ms` (u16 LE, the most recent `update()` latency), and `cpu_pct` (u8, approximate
+process CPU over the interval). A zero-length payload remains a valid `STATUS` "alive"
+heartbeat.
+Concrete versions, v1: the `payload length` framing is **version 1**, the sandbox protocol
+is **revision 1**, and the state payload's `format_rev` (§7.3) must equal **1** — the magic
+for this wire shape. Bumping any of the three is a coordinated format change; all sandboxes
+are the same orchestrator build, so no runtime negotiation exists beyond the `HELLO` frame.
+
+### 7.3 Wire payload — names never ride the bytes
+
+Channel names are **never on this wire**: `chan_mask` picks bit positions, and the
+name↔ordinal mapping is fixed per sandbox by the `SET_LAYOUT` frame (§7.4). The format
+below is unchanged from before; only the decoding context (a layout table) is added.
+
+```
+| offset | size | field                                           |
+|--------|------|-------------------------------------------------|
+| 0      | 8    | `initial_time`  (int64 ms, LE)                   |
+| 8      | 2    | `light_count`   (uint16 LE)                      |
+| 10     | 2    | `format_rev`    (uint16 LE; must match magic)    |
+| 12     | …    | per light, `light_count` times:                  |
+|        |      |   `id`        1 byte (2 if `id_width` = 2)       |
+|        |      |   `chan_mask` 1 byte, bit n = channel n present  |
+|        |      |   `values`    1 byte per *present* channel, in   |
+|        |      |                config order                      |
+```
+
+The orchestrator owns the config and always emits *all* channels for a light, in the
+config order. A shader may (and often will) emit a *subset* by setting only the bits of
+the channels it touched and including just those values, in ordinal order. Bit depths
+above 8 bits are future-proof; the parser assumes 1 byte per channel until a
+`format_rev` bump.
+
+Because all sandboxes are the same orchestrator version, the parser is hard-coded to this
+shape; no schema negotiation at runtime beyond `HELLO`.
+
+`chan_mask` is 1 byte at `format_rev` 1, so **at most 8 channels per light**. Today's
+widest light has 5 (BR30); PAR30 has 1. The mask is a *global* width — it must cover the
+widest light in the layout — so one hypothetical >8-channel bulb widens the mask for every
+frame, at the next `format_rev` bump (the same bump that widens `id` and channel depth,
+§4.4).
+
+### 7.4 State codec — name-keyed at the JSON boundary, `chan_mask` on the wire
+
+- **`unpackState` / `packState` (Go):** the only wire codec (§7.3), shared by the
+  orchestrator, every sandbox, and the websocket sink; tested against golden bytes. No
+  `encoding/gob`.
+- **The layout.** At spawn, and again only after a full stack restart (§4.2) — the orchestrator sends each
+  sandbox a **`SET_LAYOUT`** frame: per light id → ordered channel names (config order,
+  e.g. `1 → red,green,blue,cold,warm`, `33 → brightness`). The Go side of the sandbox
+  uses it to build/parse the JSON; no names ride the per-tick wire.
+- **Into V8:** the sandbox unpacks the wire, builds a **name-keyed** JSON object, and
+  hands it to the context via v8go's `JSONParse`:
+
+  ```js
+  { initial_time: 1710000000000,
+    lights: [ { id: 1, channels: { red: 0, green: 0, blue: 0, cold: 255, warm: 255 } } ] }
+  ```
+
+  The state a shader receives is the **complete final output of the upstream node** — every
+  light and every channel is present (the orchestrator finished the producer's partial by
+  defaulting the rest to 0 before it reached the mailbox, §8.2). Anything the shader does
+  not list in its return is defaulted to 0 on the way out too: there is **no implicit
+  carry-over** from input to output — pass-through is always explicit.
+- **Out of V8:** `update()` returns the same name-keyed shape; a partial like `{ cold: 255 }` is fine and
+  sets exactly that one channel — every channel it does not name will be **0 (off)** in
+  the emitted state. Pass-through is the shader's job: read the input state and copy the
+  channels you want. Go maps names → ordinals via the layout and packs `chan_mask` +
+  values. `JSON.stringify` → `packState`.
+- Shaders never see bytes — the object above *is* the JS contract; the prelude (§5.6)
+  may embellish it with helpers.
+
+**Why not hand bytes to JS?** `[CONFIRM]` v8go v0.34 exposes **no** `NewArrayBuffer` and no
+typed-array→`[]byte` accessor `[CONFIRM: verify both against the pinned v0.34 API before
+coding the codec — if one exists, a binary path beats the JSON hop]`; its structured-data
+bridges are JS strings, JSON (`JSONParse`/`JSONStringify`), and promises. "Copy bytes in, let JS deserialize" means a
+base64/latin-1 string into a prelude `DataView` — more work than JSON at this size
+(~1 KB/tick × 100 Hz ≈ 100 KB/s, trivial for both engines). If profiling ever shows the
+JSON hop as the bottleneck, the documented fast path is a **SharedArrayBuffer channel**
+(prelude allocates one fixed buffer; Go reads/writes the backing store via v8go's
+`SharedArrayBufferGetContents`) behind an **unchanged name-keyed JS contract**.
+
+---
+
+## 8. The orchestrator core
+
+### 8.1 Scene model
+
+A **Scene** is an ordered slice of shader nodes. Index 0 is always the **roomtone**
+(`id == 0`), which cannot be deleted/reordered. Every other node is a user shader with:
+
+- `id` (monotonic int, never reused),
+- `script` (JS string),
+- `author` / `times` (see §11 audit),
+- `position` (implicit: list order),
+- `muted` (bool; a user toggle — see below),
+- `state` — **read-only**, set by the orchestrator, reflecting what the sandbox is
+  actually doing: `running | error | restarting`.
+
+`state` is a report of live runtime health: `running` means the sandbox is executing
+`update()` normally, `error` means it last threw/failed, `restarting` means the
+orchestrator is spinning up a replacement process. It is never settable by a caller.
+Whether a shader participates in the pipeline at all is a *separate* `muted` boolean the
+user toggles (`POST /v1/shader/{id}/muted`, Section 10.1). A muted-but-healthy shader
+reports `state: "running"` and `muted: true`.
+A muted-but-healthy node keeps executing — mute is a pipeline switch (its output is
+discarded at the mailbox, §8.2), not a process kill. Cost: each muted shader still burns
+its ~100 `update()`/s. That is small, and it keeps unmute instant and preserves held state
+(promises, JS globals). If CPU ever matters, mute could later pause the sandbox process;
+v1 deliberately does not.
+
+These edits are managed simultaneously by an in-process `sceneManager` guarded by a
+`sync.Mutex`/`RWMutex`, with all mutation also emitted through the sinks so the Websocket
+sink can stream scene changes.
+
+### 8.2 State caches / latest-value semantics
+
+Between two adjacent nodes is a tiny mailbox: a shared-slot-ish `latest.val` + `latest.ts`,
+guarded by the orchestrator. Rules for the writer:
+
+- roomtone writes a fresh state per tick.
+- when a node's output arrives, the orchestrator stores it in *that* node's out-mailbox;
+- the *next* node's consumer loop reads its input-mailbox each tick.
+
+If a node is muted (bypass), the writer pushes straight into the *next* mailbox. If a node
+is crashed/restarting, same: the mailbox temporarily passes through (bridge) until the node
+re-comes alive.
+
+Because each node only ever *reads* upstream's latest and only ever *writes* to
+downstream's mailbox, there is no back-pressure global deadlock: fast writers may
+accumulate at most one extra `latest` in a mailbox and the slow reader drops it on the next
+"latest is stale" check. The 10 ms tick rate and Ethernet-ish latency (in-memory, same host)
+make this effectively lossless in the sane case.
+
+### 8.3 Sandbox lifecycle & pipelined (re)start
+
+The orchestrator holds the ordered node list and, on any mutation (add / delete / reorder /
+update / mute / unmute), applies the smallest delta:
+
+1. **Update / script change** — send `SET_SCRIPT` to the affected sandbox.
+2. **Spawn / kill / move** — start a new process, stop an unused one, or splice in place.
+3. **Re-link mailboxes** — recompute the two boundary neighbours around the changed node,
+   briefly bridging during the transition gap.
+
+No global pause: a topology change only re-links the two mailbox boundaries around the
+changed node; the rest of the pipeline keeps flowing.
+
+### 8.4 Shutdown & restart semantics
+
+On SIGINT/SIGTERM the orchestrator: stops accepting new connections, stops the roomtone
+ticker, SIGTERMs every sandbox (1 s grace, then SIGKILL), sends websocket close frames
+and drains the hub, flushes audit lines, exits 0.
+
+The scene is **deliberately not persisted** (§13): an orchestrator restart or a power
+failure resets the scene to roomtone only — the lights come back as regular lights, which
+is exactly the wanted default. Clients that want a scene restored are expected to do it
+via the API.
+
+---
+
+## 9. Sinks
+
+`sinks` are the leaves of the scene. A sink implements:
+
+```go
+type Sink interface {
+  // Run drives the sink until ctx cancels; it can subscribe to the last state.
+  Run(ctx context.Context, ctx <-chan State) error
+  Name() string
+}
+```
+
+The orchestrator fans out each final state to every registered sink. A slow sink (e.g. a
+slow network writer) must not stall the pipeline: each sink gets its own buffered channel
+and the orchestrator *drops* the oldest in its buffer if the sink is far behind (exactly
+the "latest-value" semantics again). Sinks are decoupled from the tick loop so a slow
+transmitter back-pressure not stall shaders.
+
+Concrete sinks:
+
+1. **LogSink** — drops to `stdout` in a one-line JSON per state (or a compact list only on
+   change); used by tests and `--dry-run`.
+2. **WebsocketSink** — a hub singleton at `GET /v1/scene/ws`. **One frame per message:**
+   by default the packed binary `STATE` frame (§7.3) so clients decode with the same
+   codec; with `?full=json` each message is a text frame of the same object graph shaders
+   see (§7.4):
+   ```json
+   { "initial_time": 1710000000000,
+     "lights": [ {"id":1,"channels":{"red":255,"green":0,"blue":0,"cold":255,"warm":255}} ] }
+   ```
+   (name-keyed, complete states: every state a sink sees has every light and every channel
+   present, defaults filled in by the orchestrator per §7.4 — clients are stateless and
+   never re-merge; names come from `GET /v1/lights`.)
+   JSON is for humans/debugging; binary is default because it costs less to parse. Slow
+   clients get latest-only (drop the oldest). Auth: token as `?access_token=…` on the
+   upgrade URL (stripped before any logging); `Upgrader.CheckOrigin` accepts the null
+   origin (`file://`) plus any configured origin in dev mode (Section 10.2).
+3. **TransmitterSink** — maps the logical state back onto the physical addresses and pushes
+   bytes to the transmitter. The transmitter transport/encoding is **unknown**; define the
+   mapping here as a `Driver` interface so it can be wired up when the specs arrive:
+   ```go
+   type Transmitter interface {
+     Write(ctx, msg []byte) error   // raw frame; encoding left to driver
+   }
+   ```
+   A `stub` driver logs frames; a future `midi`/`DMX`/custom-USB driver slots in. Only the
+   relay comparison logic (`brightness >= 128 → on`) is guaranteed and represented here.
+
+Keeping the transmitter behind this thin `Transmitter` interface is deliberate: we do not
+have its spec yet, so this seam is where the real driver lands.
+
+---
+
+## 10. HTTP API
+
+All endpoints under `/v1` require a verified Bearer token (§3). Handler mux uses Go 1.22
+patterns.
+
+### 10.1 Endpoints
+
+```
+GET    /v1/scene            → ordered list of shader descriptors + each's state
+DELETE /v1/scene            → remove all shaders except roomtone (restore blank default)
+POST   /v1/scene/shader     body: { "script": "…", "position": <pos|null> }  → shader obj
+GET    /v1/shader/{id}      → shader descriptor
+PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
+DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)
+POST   /v1/shader/{id}/position  body: {"position": <int|"top"|"bottom">}
+POST   /v1/shader/{id}/muted     body: {"muted": bool}   (id=0 → 409)
+GET    /v1/lights           → config lights (id, type, channels)
+GET    /v1/scene/ws         → websocket state stream (binary frames)   [sink]
+GET    /v1/scene/health     → per-node runtime state (running/error/restarting), uptime
+```
+
+**There is no separate roomtone endpoint.** Roomtone is shader `0`, permanent position 0,
+accessed through the exact same `/v1/shader/0` routes as every other shader:
+
+- `GET /v1/shader/0` returns the roomtone descriptor with its light-state template in the
+  `template` field instead of a `script`.
+- `PUT /v1/shader/0` takes the roomtone template body (`{ "all": […] }` or
+  `{ "lights": { … } }`, Section 4.3) instead of Javascript.
+- `POST /v1/shader/0/position` → `409` (position is fixed at 0); `DELETE /v1/shader/0` →
+  `409` (never removable).
+
+Each shader descriptor:
+
+```json
+{
+  "id": 7, "position": 3, "script": "…",
+  "state": "running" | "error" | "restarting",
+  "muted": false,
+  "created_by": "…", "created_at": "…", "modified_by": "…", "modified_at": "…",
+  "error": null | {"message": "…"}
+}
+```
+
+`state` is set by the orchestrator, never the client: `running` = the sandbox is executing
+`update()` normally, `error` = it last failed, `restarting` = the orchestrator is swapping
+in a replacement process. `muted` is the client-toggleable flag that bypasses the node in
+the pipeline (Section 8.1); a muted shader can still report `state: "running"`.
+
+**Rearrange ergonomics (open question #1, answered):** a *per-shader move with an index or
+`sentinel`*, exactly as the spec suggests. `position` is an absolute new position (0..N),
+or sentinel strings `"top"` (position 0, directly after the roomtone, which always occupies
+index 0) / `"bottom"` (end of the list). Moving one node to an index shoves the displaced
+rest down; only that node's `position` field changes. An optional `POST /v1/scene/reorder`
+taking an ordered `[ids…]` array is a whole-scene convenience some clients may want; not
+required for v1.
+
+**Who-created/who-modified** is recorded on every create/update/delete from the verified
+`identity` (from the auth verifier) — the audit traceability the spec requires.
+
+**Error conventions:** `4xx` for bad input (`400` bad body), `409` attempt to delete or
+reposition roomtone, `401` unauthenticated, `403` (unused for now), `5xx` internal
+failure; bodies `{"error": "…"}` and a machine `code` if needed.
+
+**Write-time shader validation.** `POST /v1/scene/shader` and `PUT /v1/shader/{id}`
+compile the submitted JS **before accepting** it. The orchestrator spawns the already
+built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript` over
+`prelude + script`, exit 0/1 with the `JSError` on the first syntax/compile failure →
+`400`, `code: "js_compile"`). This deliberately keeps **V8 out of the orchestrator
+process**: linking a ~100 MB CGO/V8 runtime into the long-lived control process adds a
+second, larger crash surface and slows every build for one convenience. Spawn+compile ≈
+30–150 ms per write, fine on an interactive edit path; if it's down the write still
+succeeds and the runtime heal path (§5.5) is the backstop. Bodies are capped at 256 KiB;
+a frontend may offer a cosmetic `new Function()` pre-check, never the trust boundary.
+That is the contract, stated plainly: `--check` rejection is **best-effort and fast-fail**
+at the editor; it is *not* the trust boundary — the runtime heal path is the guarantee.
+
+### 10.2 CORS (required for the debug frontend)
+
+The debug frontend (Section 15) loads from `file://`, i.e. origin `null`, so the API
+server must answer cross-origin requests. In dev mode (`--dev` or default config):
+- `Access-Control-Allow-Origin: *` (configurable allowlist when locked down);
+- `Access-Control-Allow-Headers: Authorization, Content-Type`;
+- `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`;
+- answer `OPTIONS` preflights with `204` before auth runs.
+
+Authentication is token-based, so a permissive CORS policy costs nothing — an
+`Authorization` token is still required for every actual request. The WebsocketSink's
+origin check (Section 9) follows the same dev allowlist.
+
+---
+
+## 11. Logging / audit
+
+- `slog` JSON to stdout. Structured keys: `ts`, `level`, `svc`, `action`.
+- A dedicated `audit.log` line per mutating request: `{"ts", "user": <identity>, "action":
+  "scene.create"|"shader.put"|"shader.move"|"shader.mute"|"shader.unmute"|"roomtone.set",
+  "shader_id", "from", "to"}`. The auth middleware injects the identity into the
+  `context`; handlers' mutating branches write the audit line (so deletion is also
+  audited).
+- Shader `console.log` is forwarded as `slog` with `shader_id`, prefixed so pipe in a non-JSON
+  console view isn't noise. This is where "who did what when" is retrievable.
+
+---
+
+## 12. The two open questions — answers
+
+**Q1 — what should rearrange API calls look like?**
+
+Recommended: a *position* endpoint on the shader with absolute-or-sentinel value
+(`POST /v1/shader/{id}/position`, body `{"position": 2|"top"|"bottom"}`). This is simple,
+composable, and matches "the ability to pick a new index (shoving others out) or a
+sentinel top/bottom index value." Shader IDs are stable and independent of order; the
+position field on the shader reflects current order. Optional convenience `POST
+/v1/scene/reorder` with an ordered id array for whole-scene patch-up is listed as a v2
+nice-to-have. (Chosen because it keeps "move one shader" a quick, single-URI operation, and
+no other endpoint changes.)
+
+**Q2 — how fast/cheap is a sandbox deploy?**
+
+- **Cold spawn** (new process, new isolate, script compile) ≈ 30–300 ms. That flat cost is
+  too heavy to pay for *every* edit if you want an interactive feel, but fine for crash
+  recovery.
+- **Hot reload** (reuse process/isolate, just recompile the script) ≈ sub-ms to few-ms, done
+  on the live context with `CompileUnboundScript`. This is the path used for ordinary
+  updates.
+
+Therefore: **long-living sandboxes with in-place script reload** is the primary model (it
+also preserves each shader's held promises and JS globals), and process respawn is reserved
+for crashes, unresponsive (`TerminateExecution`), and fatal errors, with a runtime-`bypass`
+fallback so the lights stay alive. This is strictly better than throwaway-per-edit given our
+costs, and cheaper than recompiling from scratch. (User-initiated muting is the separate
+`muted` flag — Section 8.1.)
+
+---
+
+## 13. Non-goals / deferrals
+
+- Advanced per-user authorization beyond authenticate-everyone-scope (spec: no).
+- Transmitter actual encoding: stub only until specs.
+- Window sync across sandboxes: speculative shaders that would miss ticks are out of scope.
+- Panels/gnome daemon UI: HTTP API is the surface.
+- **Scene persistence: none, by design.** Restart or power failure = roomtone only —
+  "regular lights"; clients restore scenes (§8.4). No `scene.json`, no reload.
+- **Shader library imports deferred.** The spec's "import libraries, the works" is out of
+  v1; the injected prelude (§5.6) is the seam where a future module loader hangs.
+
+---
+
+## 14. Suggested build order (verified)
+
+1. **State + codecs**: `state` types, pack/unpack; golden-byte unit tests, plus a small Go
+   test that round-trips a sample through the same bytes the debug frontend's WS decoder
+   reads (§15.2).
+2. **Sandbox runtime**: v8go isolate + prelude (§5.6) + tick loop + timers/fetch bridge +
+   watchdog + `--check` mode; test with a sine shader via `update(prev)`.
+3. **Orchestrator core**: scene/shaders model, mailboxes, roomtone, spawn/reload/heal,
+   mute, shutdown (§8.4).
+4. **HTTP API**: shader endpoints (roomtone = shader/0), write-time validation, CORS,
+   scene ops.
+5. **Auth**: verifier + service-token CLI (§3.2), RC introspection w/ cache (§3.3);
+   gate `/v1`.
+6. **Sinks**: log → websocket (query-token auth, binary + `?full=json`) → transmitter stub.
+7. **Debug frontend** (`tools/debug.html`) — exercises every API verb and the WS stream.
+8. **Hardening**: STATUS heartbeats (§5.2), restart/backoff, health endpoint.
+9. **Audit logs** wired throughout.
+
+A good **smoke test**: cold-start server, `POST` a tiny shader that brightens one lamp over
+2 s, verify `/v1/scenes` shows it running and `/v1/scene/ws` frames e2e; then `DELETE` it
+and see roomtone reassert as default. Drive the same flow through `tools/debug.html`
+(Section 15) to prove the frontend, CORS, query-token auth, and the WS stream all work
+together.
+
+---
+
+## 15. Debug frontend — `tools/debug.html`
+
+A single-file, zero-dependency development/testing frontend. Intent:
+
+- open the file directly in a browser (`file://`, no webserver);
+- send authenticated requests with a pasted service token;
+- stream and decode the websocket state output.
+
+It must stay **one HTML file with one `<script>`**: no build step, no framework, no npm,
+no imports. Vanilla `fetch` + native `WebSocket` + `DataView`. If it can't live in one
+file, it's violating its own constraint.
+
+### 15.1 Layout
+
+A single page, top to bottom:
+
+1. **Connection bar** — text inputs for server URL (default `http://localhost:8080`) and
+   service token; a "Connect / load" button that runs the initial `GET /v1/scene` and
+   `GET /v1/lights` and remembers both fields in `localStorage` (except never persist the
+   token by default; a "remember token" checkbox opts in).
+2. **Scene** — an ordered, editable list of shader rows, roomtone first (id `0`).
+3. **Lights** — a read-only table from `GET /v1/lights` (id, type, channels).
+4. **Stream** — a "Start stream" button opening the websocket, plus a live table of the
+   decoded light state.
+
+### 15.2 Behaviors
+
+Every action is one `fetch` with `Authorization: Bearer <token>`; failures surface inline
+as the parsed `{"error": …}` body (and are never silent).
+
+- **Scene rows** — each row shows `id`, `position`, `state`, a `muted` indicator, author,
+  and buttons:
+  - *Edit* — loads the shader's `script` into the textarea and switches the row to save
+    mode → `PUT /v1/shader/{id}`.
+  - *Mute / Unmute* — a toggle reflecting the `muted` flag → `POST /v1/shader/{id}/muted`
+    with `{"muted": …}` (disabled for roomtone id `0`).
+  - *Delete* → `DELETE /v1/shader/{id}` (row for id=0 shows a button but disabled with a
+    "roomtone" tooltip).
+  - *Move* — a small select: `top` / `bottom` / an index → `POST /v1/shader/{id}/position`.
+- **New shader** — textarea for JS plus an optional position; → `POST /v1/scene/shader`.
+- **Roomtone (row 0)** — an *edit* button that opens a compact form: either "set all"
+   (a channel-name → value map built from the union of channel names in `/v1/lights`,
+   applied to every light that has them) or "per-light" (id → channel-name → value);
+   → `PUT /v1/shader/0` with the §4.3 template body.
+- **Stream** — `new WebSocket(ws(s)://host/v1/scene/ws?access_token=<token>)`. On
+   `onmessage`, if `event.data` is a `Blob`, `arrayBuffer()` it and decode the §7.3
+   binary yourself (`DataView`: `initial_time` i64, per light `id`, `chan_mask`,
+   values), using the channel order from `GET /v1/lights` to render name-keyed rows.
+   Trading that for a `?full=json` toggle keeps the page dead simple: JSON text frames
+   need zero decoding. Render a table of light id → channel values, updating in place;
+   optionally colour cells that changed since the previous frame.
+
+The page stays deliberately dumb: it re-fetches the scene after each mutation rather than
+tracking server state, and makes no attempt to be a full editor or composer.
+
+### 15.3 Testing the frontend (alongside the automated tests)
+
+The Go test suite covers the API, codecs, and websocket sink; the frontend is verified by
+hand-driving it against a running server (a `curl` script can assert the same, but the
+page is the real target). A minimal manual checklist:
+
+1. Open `tools/debug.html` via `file://`; CORS must allow the page to reach a running
+   server on `localhost:8080` (preflight OPTIONS handled — see §10.2).
+2. Paste a service token (minted with `arclamp token mint localdev`, §3.2); Connect loads
+   `/v1/scene` (shows roomtone at position 0) and `/v1/lights`.
+3. `POST` a shader via the page's New form; it appears in the scene at the requested
+   position; `GET /v1/scene` reflects it.
+4. Edit (PUT) its script and confirm the descriptor's `modified_by`/`modified_at` change.
+5. Move it with `top`/`bottom`/index and confirm ordering.
+6. Set roomtone via the page; confirm `/v1/shader/0` holds the template and the lights
+   fall back to it after `DELETE`ing the shader.
+7. Mute a shader via the toggle; confirm its `muted` flips to `true` (`state` stays
+   `running`) and the pipeline bypasses it; unmute restores it.
+8. Start the stream; confirm frames decode to a light-state table and update per tick;
+   kill the server and confirm the page errors visibly rather than hanging.
+
+Step 8 is the one test that specifically exercises the WS query-token auth and the packed
+binary decode path end to end.
+
+---
+
+## Operational notes
+
+- **v8 cross-threading:** all V8 calls run on the sandbox's single goroutine; timer and
+  network results arrive from Go workers via channels. Call `PerformMicrotaskCheckpoint()`
+  after each `update()` and after delivering anything from the Go side.
+- **Log aggregation:** the orchestrator merges every sandbox's `console.log` and stderr into
+  one structured stream tagged with `shader_id`, so headless runs and restarts stay
+  debuggable from one place.
+- **`fetch` bridge:** exposes method/url/headers/body only, with a default per-request
+  timeout (5 s, configurable); TLS verification is always on — there is no `insecure` flag
+  unless explicitly configured.
+
+---
+
+## Pinned dependencies
+
+Confirmed library versions (today: 2026-08-25, go1.24.4, linux/arm64):
+
+- v8go: v0.34.0 (pin; newest tested arm64-prebuilt)
+- gorilla/websocket: v1.5.3 (v1.5.1 latest released at check)
+- jwt: github.com/golang-jwt/jwt/v5 (only if/when the service token is going to be a JWT)
+- OIDC: github.com/coreos/go-oidc/v3 (only if RC ever issues JWTs)
+- No other heavyweight app deps.
+
+`[CONFIRM]` items before wiring live: RC OAuth introspection endpoint URL / auth used
+(the Recurse Center developer OAuth docs are behind login; capture the endpoint + the opaque
+token validation flow there). Choose the service-token validator (compare-table vs JWT)
+and the transmitter transport when those arrive.

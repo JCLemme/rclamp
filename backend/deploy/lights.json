@@ -1,0 +1,677 @@
+{
+  "id_width": 1,
+  "lights": [
+    {
+      "id": 1,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 2,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 3,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 4,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 5,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 6,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 7,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 8,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 9,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 10,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 11,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 12,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 13,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 14,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 15,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 16,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 17,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 18,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 19,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 20,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 21,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 22,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 23,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 24,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 25,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 26,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 27,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 28,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 29,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 30,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 31,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 32,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 33,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 34,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 35,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 36,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 37,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 38,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 39,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 40,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 41,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 42,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 43,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 44,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 45,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 46,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 47,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 48,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 49,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 50,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 51,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 52,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 53,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 54,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 55,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 56,
+      "type": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "id": 57,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 58,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 59,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 60,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 61,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 62,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 63,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    },
+    {
+      "id": 64,
+      "type": "par30",
+      "channels": {
+        "brightness": 8
+      }
+    }
+  ]
+}

@@ -1,0 +1,313 @@
+// Package scene orchestrates the sandbox subprocesses: feed each node's
+// input mailbox to its sandbox stdin, ingest stdout back into the output
+// mailbox, monitor heartbeats, and heal on failure (§8).
+package scene
+
+import (
+	"context"
+	"io"
+	"os/exec"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"arclamp/internal/codec"
+)
+
+type workerCmd int
+
+const (
+	cmdSetScript workerCmd = iota // re-send the current script
+	cmdRestart                    // respawn the sandbox process
+	cmdStop                       // stop the worker (node removed / shutdown)
+)
+
+// worker drives one sandbox subprocess for a shader node: it feeds the node's
+// input mailbox to the sandbox stdin and ingests stdout back into the output
+// mailbox, monitoring heartbeats and healing on failure.
+type worker struct {
+	mgr *Manager
+	n   *node
+
+	bin    string
+	frames chan codec.Frame
+	ctrl   chan struct{} // cap-1 wake signal; commands live in pending
+	done   chan struct{}
+
+	// pending is a lossless, deadlock-free command queue: sendCmd appends
+	// under qmu and wakes the run loop (never blocking on a full channel or a
+	// held Manager lock), and the run loop drains it. Fixes item 27's
+	// drop-on-full, which could swallow a cmdRestart and strand a dead node.
+	qmu     sync.Mutex
+	pending []workerCmd
+
+	cmdMu    sync.Mutex
+	proc     *exec.Cmd
+	stdin    io.WriteCloser
+	procExit chan struct{} // closed when the current process's wait goroutine exits
+	gen      atomic.Int64  // bumped on every stop/spawn so stale waiters stand down
+
+	lastBeat   time.Time
+	lastPushed uint64
+}
+
+func newWorker(mgr *Manager, n *node) *worker {
+	return &worker{
+		mgr:    mgr,
+		n:      n,
+		bin:    mgr.sandboxBin,
+		frames: make(chan codec.Frame, 64),
+		ctrl:   make(chan struct{}, 1),
+		done:   make(chan struct{}),
+	}
+}
+
+func startWorker(mgr *Manager, n *node) {
+	w := newWorker(mgr, n)
+	n.w = w
+	mgr.wg.Add(1)
+	go w.run(mgr.ctx)
+}
+
+func (w *worker) sendCmd(c workerCmd) {
+	w.qmu.Lock()
+	w.pending = append(w.pending, c)
+	w.qmu.Unlock()
+	// Non-blocking wake: if the signal slot is already full the run loop is
+	// already awake and will drain the queue.
+	select {
+	case w.ctrl <- struct{}{}:
+	default:
+	}
+}
+
+// drainCmds processes every queued command and reports whether the worker was
+// told to stop (which requires the run loop to exit). The Manager lock is
+// never held here, so a queue can always make progress.
+func (w *worker) drainCmds() (stopped bool) {
+	for {
+		w.qmu.Lock()
+		if len(w.pending) == 0 {
+			w.qmu.Unlock()
+			return stopped
+		}
+		c := w.pending[0]
+		w.pending = w.pending[1:]
+		w.qmu.Unlock()
+		switch c {
+		case cmdSetScript:
+			w.spawnSendScript()
+		case cmdRestart:
+			w.stopProcess()
+			w.spawn()
+			w.spawnSendScript()
+		case cmdStop:
+			w.stopGracefully()
+			return true
+		}
+	}
+}
+
+// pushState writes the current input mailbox to the sandbox when it changed.
+// A muted sandbox still receives fresh input so it keeps executing (§8.1, its
+// output is discarded downstream); mute is a pipeline switch, not a pause.
+func (w *worker) pushState() {
+	n := w.n
+	in := n.in.Load()
+	if in == nil {
+		return
+	}
+	st, seq := in.Get()
+	if st == nil {
+		return
+	}
+	if seq == w.lastPushed {
+		return
+	}
+	w.lastPushed = seq
+	packed, err := w.mgr.packState(st)
+	if err != nil {
+		return
+	}
+	w.write(codec.TypeState, packed)
+}
+
+func (w *worker) run(ctx context.Context) {
+	defer close(w.done)
+	defer w.mgr.wg.Done()
+	w.spawn()
+	w.spawnSendScript()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			w.stopGracefully()
+			return
+		case <-w.ctrl:
+			if w.drainCmds() {
+				return // cmdStop: worker torn down
+			}
+		case fr := <-w.frames:
+			w.handleFrame(fr)
+		case <-ticker.C:
+			w.pushState()
+			if !w.lastBeat.IsZero() && time.Since(w.lastBeat) > w.mgr.HKTTL {
+				w.mgr.Logger.Warn("sandbox heartbeat timeout", "shader", w.n.id)
+				w.stopProcess()
+				w.spawn()
+				w.spawnSendScript()
+			}
+		}
+	}
+}
+
+func (w *worker) write(t byte, p []byte) {
+	w.cmdMu.Lock()
+	defer w.cmdMu.Unlock()
+	if w.stdin != nil {
+		_ = codec.WriteFrame(w.stdin, t, p)
+	}
+}
+
+// spawnSendScript pushes SET_LAYOUT (never changes) + SET_SCRIPT.
+func (w *worker) spawnSendScript() {
+	w.write(codec.TypeSetLayout, w.mgr.layoutRawBytes())
+	m := w.mgr
+	m.mu.Lock()
+	payload := m.scriptPayload(w.n)
+	m.mu.Unlock()
+	w.write(codec.TypeSetScript, payload)
+}
+
+func (w *worker) spawn() {
+	w.mgr.Logger.Info("spawn sandbox", "shader", w.n.id)
+	cmd := exec.Command(w.bin)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		w.mgr.Logger.Error("sandbox stdin pipe", "shader", w.n.id, "err", err)
+		return
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		w.mgr.Logger.Error("sandbox stdout pipe", "shader", w.n.id, "err", err)
+		stdin.Close()
+		return
+	}
+	gen := w.gen.Add(1)
+	if err := cmd.Start(); err != nil {
+		w.mgr.Logger.Error("start sandbox", "shader", w.n.id, "err", err)
+		return
+	}
+	procExit := make(chan struct{})
+	w.cmdMu.Lock()
+	w.proc = cmd
+	w.stdin = stdin
+	w.procExit = procExit
+	w.cmdMu.Unlock()
+	go w.readLoop(stdout)
+	go w.waitDone(cmd, gen, procExit)
+}
+
+func (w *worker) readLoop(r io.Reader) {
+	for {
+		fr, err := codec.ReadFrame(r)
+		if err != nil {
+			return
+		}
+		select {
+		case w.frames <- fr:
+		case <-w.done:
+			return
+		}
+	}
+}
+
+// waitDone reports an unexpected sandbox exit for the *current* generation.
+// A closed stdin or explicit stop/restart bumps the generation and nulls this
+// report, so a torn-down node never respawns.
+func (w *worker) waitDone(c *exec.Cmd, gen int64, exit chan struct{}) {
+	_ = c.Wait()
+	close(exit)
+	if w.gen.Load() != gen {
+		return // superseded by a newer spawn / a stop
+	}
+	select {
+	case <-w.done:
+		return // worker is tearing down deliberately
+	default:
+	}
+	w.mgr.onSandboxExit(w.n)
+}
+
+// stopGracefully ends the current process: close stdin (EOF quits the
+// sandbox), wait up to StopGrace, then SIGKILL.
+func (w *worker) stopGracefully() {
+	w.gen.Add(1)
+	w.cmdMu.Lock()
+	proc := w.proc
+	stdin := w.stdin
+	exit := w.procExit
+	w.proc = nil
+	w.stdin = nil
+	w.procExit = nil
+	w.cmdMu.Unlock()
+	if proc == nil || proc.Process == nil {
+		if stdin != nil {
+			_ = stdin.Close()
+		}
+		return
+	}
+	if stdin != nil {
+		_ = stdin.Close()
+	}
+	if exit != nil {
+		select {
+		case <-exit:
+			return
+		case <-time.After(w.mgr.StopGrace):
+			_ = proc.Process.Kill()
+			<-exit
+		}
+	}
+}
+
+// stopProcess kills the current process immediately and drops it. Used for
+// restarts and heartbeat timeouts where a fresh process takes over at once.
+func (w *worker) stopProcess() {
+	w.gen.Add(1)
+	w.cmdMu.Lock()
+	if w.proc != nil && w.proc.Process != nil {
+		_ = w.proc.Process.Kill()
+	}
+	w.proc = nil
+	w.stdin = nil
+	w.procExit = nil
+	w.cmdMu.Unlock()
+}
+
+func (w *worker) handleFrame(f codec.Frame) {
+	n := w.n
+	switch f.Type {
+	case codec.TypeStateResp:
+		w.mgr.handleStateResp(n, f.Payload)
+	case codec.TypeStatus:
+		w.lastBeat = time.Now()
+		if up, _, _, err := codec.ParseStatus(f.Payload); err == nil {
+			n.uptime.Store(uint64(up))
+		}
+		// A shader that errored still heartbeats (the STATUS path is
+		// independent of `failed`), so don't let a ≤1 s-away heartbeat
+		// un-bridge it back to "running" (§8.1/§8.2). A fresh STATE_RESP is
+		// the recovery signal that lifts the error state.
+		if n.getState() != StateError {
+			n.setState(StateRunning)
+		}
+	case codec.TypeError:
+		w.mgr.handleError(n, string(f.Payload))
+	case codec.TypeLog:
+		w.mgr.Logger.Info("shader", "shader", n.id, "log", string(f.Payload))
+	case codec.TypeHello:
+		// Sandbox ready; script already pushed at spawn.
+	}
+}

@@ -1,0 +1,213 @@
+// Package api implements the HTTP API and middleware (§10): routes, bearer
+// auth, CORS, audit, and write-time validation.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"arclamp/internal/auth"
+	"arclamp/internal/scene"
+	"arclamp/internal/sink"
+	"arclamp/internal/state"
+)
+
+type ctxKey int
+
+const identityKey ctxKey = 0
+
+// Server wires the API to the scene manager and auth.
+type Server struct {
+	mgr          *scene.Manager
+	cfg          *state.Config
+	verifier     auth.Verifier
+	ws           *sink.WebSocketSink
+	logger       *slog.Logger
+	audit        io.Writer
+	sandboxBin   string
+	prelude      func() string
+	allowOrigins []string // empty = dev permissive (CORS * + open WS origin); M10.2
+}
+
+func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, ws *sink.WebSocketSink, logger *slog.Logger, sandboxBin string, prelude func() string, audit io.Writer, allowOrigins []string) *Server {
+	return &Server{
+		mgr: mgr, cfg: cfg, verifier: verifier, ws: ws, logger: logger,
+		audit: audit, sandboxBin: sandboxBin, prelude: prelude,
+		allowOrigins: allowOrigins,
+	}
+}
+
+func identityFrom(ctx context.Context) (auth.Identity, bool) {
+	id, ok := ctx.Value(identityKey).(auth.Identity)
+	return id, ok
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg, "code": code})
+}
+
+// Handler builds the full route mux with auth, CORS, and streaming.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/scene", s.authenticate(s.getScene))
+	mux.HandleFunc("DELETE /v1/scene", s.authenticate(s.deleteScene))
+	mux.HandleFunc("POST /v1/scene/shader", s.authenticate(s.createShader))
+	mux.HandleFunc("GET /v1/shader/{id}", s.authenticate(s.getShader))
+	mux.HandleFunc("PUT /v1/shader/{id}", s.authenticate(s.putShader))
+	mux.HandleFunc("DELETE /v1/shader/{id}", s.authenticate(s.deleteShader))
+	mux.HandleFunc("POST /v1/shader/{id}/position", s.authenticate(s.moveShader))
+	mux.HandleFunc("POST /v1/shader/{id}/muted", s.authenticate(s.setMuted))
+	mux.HandleFunc("GET /v1/lights", s.authenticate(s.getLights))
+	mux.HandleFunc("GET /v1/scene/ws", s.authenticateWS(s.wsHandler))
+	mux.HandleFunc("GET /v1/scene/health", s.authenticate(s.getHealth))
+	return s.cors(mux)
+}
+
+// allowedOrigin returns the Access-Control-Allow-Origin value for a request:
+// "*" in dev (empty allowlist), a matched origin echo under lockdown, or ""
+// when the request origin is not allowed (browser blocks the call).
+func (s *Server) allowedOrigin(r *http.Request) string {
+	if len(s.allowOrigins) == 0 {
+		return "*"
+	}
+	o := r.Header.Get("Origin")
+	for _, a := range s.allowOrigins {
+		if o == a {
+			return o
+		}
+	}
+	return ""
+}
+
+func (s *Server) cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		if ao := s.allowedOrigin(r); ao != "" {
+			w.Header().Set("Access-Control-Allow-Origin", ao)
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) authenticate(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := bearerToken(r)
+		if token == "" {
+			writeErr(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
+			return
+		}
+		id, err := s.verifier.Verify(r.Context(), token)
+		if err != nil {
+			if err == auth.ErrUnknown {
+				writeErr(w, http.StatusUnauthorized, "unauthorized", "token not recognized")
+				return
+			}
+			s.logger.Error("auth provider outage", "err", err)
+			writeErr(w, http.StatusServiceUnavailable, "service", "auth provider unavailable")
+			return
+		}
+		ctx := context.WithValue(r.Context(), identityKey, id)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func (s *Server) authenticateWS(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		token := ""
+		q := r.URL.Query()
+		if at := q.Get("access_token"); at != "" {
+			token = at
+			q.Del("access_token")
+			r.URL.RawQuery = q.Encode()
+		}
+		if token == "" {
+			token = bearerToken(r)
+		}
+		if token == "" {
+			writeErr(w, http.StatusUnauthorized, "unauthorized", "missing bearer token")
+			return
+		}
+		id, err := s.verifier.Verify(r.Context(), token)
+		if err != nil {
+			if err == auth.ErrUnknown {
+				writeErr(w, http.StatusUnauthorized, "unauthorized", "token not recognized")
+				return
+			}
+			writeErr(w, http.StatusServiceUnavailable, "service", "auth provider unavailable")
+			return
+		}
+		ctx := context.WithValue(r.Context(), identityKey, id)
+		next(w, r.WithContext(ctx))
+	}
+}
+
+func bearerToken(r *http.Request) string {
+	h := r.Header.Get("Authorization")
+	if strings.HasPrefix(h, "Bearer ") {
+		return strings.TrimPrefix(h, "Bearer ")
+	}
+	return ""
+}
+
+func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
+	fullJSON := r.URL.Query().Get("full") == "json"
+	if id, ok := identityFrom(r.Context()); ok {
+		s.logger.Info("ws connecting", "user", id.Name)
+	}
+	s.ws.SetCheckOrigin(func(r *http.Request) bool { return s.allowedOrigin(r) != "" })
+	s.ws.HandleUpgrade(w, r, fullJSON)
+}
+
+// auditLine emits one JSON line per mutating request (§11).
+func (s *Server) auditLine(id auth.Identity, action string, extra map[string]any) record {
+	rec := record{Ts: time.Now().UTC().Format(time.RFC3339), User: id.Name + " (" + id.Provider + ")", Action: action}
+	for k, v := range extra {
+		switch k {
+		case "shader_id":
+			switch t := v.(type) {
+			case int64:
+				rec.ShaderID = t
+			case int:
+				rec.ShaderID = int64(t)
+			case string:
+				rec.ShaderID, _ = strconv.ParseInt(t, 10, 64)
+			}
+		case "from":
+			rec.From = fmt.Sprint(v)
+		case "to":
+			rec.To = fmt.Sprint(v)
+		}
+	}
+	if s.audit != nil {
+		b, _ := json.Marshal(rec)
+		s.audit.Write(append(b, '\n'))
+	}
+	return rec
+}
+
+type record struct {
+	Ts       string `json:"ts"`
+	User     string `json:"user"`
+	Action   string `json:"action"`
+	ShaderID int64  `json:"shader_id,omitempty"`
+	From     string `json:"from,omitempty"`
+	To       string `json:"to,omitempty"`
+}

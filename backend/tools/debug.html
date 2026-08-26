@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>arclamp — debug console</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; background: #14161a; color: #d8dde4; }
+  header { padding: 10px 16px; background: #1b1e25; border-bottom: 1px solid #2c313b; }
+  h1 { margin: 0; font-size: 16px; }
+  h2 { font-size: 12px; margin: 18px 0 6px; text-transform: uppercase; letter-spacing: .08em; color: #8893a3; }
+  section { padding: 4px 16px 14px; }
+  input[type=text], input[type=password], textarea, select { background: #101318; color: #d8dde4; border: 1px solid #2c313b; padding: 6px 8px; border-radius: 4px; }
+  input[type=text] { width: 240px; }
+  input[type=password] { width: 430px; }
+  select { width: 320px; }
+  textarea { width: 100%; height: 84px; font: 13px/1.4 ui-monospace, monospace; }
+  button { background: #262c37; color: #d8dde4; border: 1px solid #39404e; padding: 6px 12px; border-radius: 4px; cursor: pointer; }
+  button:hover { background: #313a4a; }
+  .err { color: #ff8a80; white-space: pre-wrap; }
+  .ok { color: #8ce99a; }
+  .hint { font-size: 12px; color: #8893a3; margin: 6px 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #262b35; padding: 4px 8px; text-align: left; font-size: 12px; }
+  th { background: #1c2129; }
+  .row { white-space: nowrap; }
+  .row button, .row select { margin-right: 4px; padding: 3px 8px; font-size: 12px; }
+  .state { font-weight: 600; }
+  .state.running { color: #8ce99a; }
+  .state.error { color: #ff8a80; }
+  .state.restarting { color: #ffd166; }
+  .chg { color: #ffd166; font-weight: 700; }
+  .muted { color: #ffd166; }
+  .light { display: inline-block; border: 1px solid #262b35; border-radius: 6px; padding: 8px; margin: 0 8px 8px 0; }
+  .preview { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px 0; }
+  .lamp { position: relative; width: 30px; text-align: center; cursor: default; }
+  .lamp .swatch { width: 26px; height: 26px; border-radius: 50%; border: 1px solid #2c313b; transition: background-color .08s linear; box-shadow: 0 0 6px rgba(0,0,0,.5); }
+  .lamp .lbl { font-size: 9px; color: #8893a3; margin-top: 2px; text-align: center; }
+  .tip { display: none; position: absolute; bottom: 32px; left: 50%; transform: translateX(-50%); z-index: 20;
+         background: #101318; border: 1px solid #39404e; border-radius: 6px; padding: 6px 8px; min-width: 120px;
+         font-size: 11px; box-shadow: 0 4px 12px rgba(0,0,0,.6); white-space: nowrap; text-align: left; }
+  .lamp:hover .tip { display: block; }
+  .stream { max-height: 480px; overflow-y: auto; }
+</style>
+</head>
+<body>
+<header><h1>arclamp — debug console</h1></header>
+
+<section>
+  <h2>Connection</h2>
+  <label>Server <input id="srv" type="text"></label>
+  <label>Token <input id="tok" type="text" value="arclamp-demo-C7zneTG79HcnkuJwSyAwgW8H9avVtWexoZ2wvG2207U"></label>
+  <label style="font-size:12px"><input id="rem" type="checkbox"> remember token</label>
+  <button id="connect">Connect / load</button>
+  <span id="status" class="ok"></span>
+</section>
+
+<section>
+  <h2>Demos — one-click shaders</h2>
+  <label>Pick a demo <select id="demo"></select></label>
+  <button id="fillDemo">Load into editor</button>
+  <button id="sendDemo">Send demo now</button>
+  <span class="err" id="demoErr"></span>
+  <p class="hint">“Load into editor” puts the script in the New shader box so you can tweak it; “Send demo now” posts it straight to the bottom of the scene.</p>
+</section>
+
+<section>
+  <h2>Roomtone (shader 0)</h2>
+  <div id="roombox">
+    <span id="allchan"></span>
+    <button id="setroom">Set all lights</button>
+    <span class="err" id="roomerr"></span>
+  </div>
+</section>
+
+<section>
+  <h2>Scene</h2>
+  <table><thead><tr>
+    <th>ID</th><th>Pos</th><th>State</th><th>Muted</th><th>Script</th><th>Author</th><th>Actions</th>
+  </tr></thead><tbody id="sceneBody"></tbody></table>
+</section>
+
+<section>
+  <h2>New / edit shader</h2>
+  <textarea id="newScript" placeholder="function update(prev, current_time, initial_time) { ... return { lights: [...] }; }"></textarea>
+  <label>position <input id="newPos" type="text" value="bottom" style="width:110px"></label>
+  <button id="newShader">Create shader</button>
+  <span class="err" id="newErr"></span>
+</section>
+
+<section>
+  <h2>Light preview</h2>
+  <div class="preview" id="preview"></div>
+</section>
+
+<section>
+  <h2>Lights (from /v1/lights)</h2>
+  <div id="lights"></div>
+</section>
+
+<section>
+  <h2>Stream</h2>
+  <button id="streamBtn">Start stream</button>
+  <label style="font-size:12px"><input id="fulljson" type="checkbox"> full=json</label>
+  <span id="streamState"></span>
+  <div class="stream" id="streamTbl"></div>
+</section>
+
+<script>
+"use strict";
+let lightsById = {};
+let channelOrder = {};
+let scene = [];
+let ws = null;
+const $ = (id) => document.getElementById(id);
+
+function setStatus(msg, cls) { const el = $("status"); el.textContent = msg; el.className = cls || "ok"; }
+function setErr(id, msg) { $(id).textContent = msg ? String(msg) : ""; }
+function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
+
+function api(path, opts) {
+  opts = opts || {};
+  opts.headers = opts.headers || {};
+  opts.headers.Authorization = "Bearer " + $("tok").value;
+  if (opts.body !== undefined && typeof opts.body !== "string") opts.body = JSON.stringify(opts.body);
+  if (opts.body !== undefined) opts.headers["Content-Type"] = "application/json";
+  return fetch($("srv").value.replace(/\/+$/, "") + path, opts).then(async (r) => {
+    if (r.status >= 400) {
+      let msg = "HTTP " + r.status;
+      try { const j = await r.json(); msg = j.error || msg; } catch (e) {}
+      throw new Error(msg);
+    }
+    return r.status === 204 ? null : r.json();
+  });
+}
+
+function saveLocal() {
+  localStorage.setItem("arclamp.srv", $("srv").value);
+  if ($("rem").checked) localStorage.setItem("arclamp.tok", $("tok").value);
+}
+
+function defaultServer() {
+  // Prefer the host that served this page so the API is reachable from any
+  // machine (localhost, 127.0.0.1, or the LAN IP); fall back to localhost.
+  const host = window.location.hostname || "localhost";
+  return "//" + host + ":5440";
+}
+function hostOf(url) {
+  // "//maggie:5440" or "http://maggie:5440" -> "maggie"
+  const m = url.replace(/^[a-z]+:\/\//i, "").replace(/^\/\//, "");
+  const h = m.split(":")[0].split("/")[0];
+  return h.toLowerCase();
+}
+function restoreLocal() {
+  const pageHost = (window.location.hostname || "localhost").toLowerCase();
+  $("srv").value = "//" + pageHost + ":5440";
+  // Only restore a saved server if it points at the same host that served the
+  // page; otherwise it's stale (e.g. old "//localhost:5440" seen from a remote
+  // machine) and would send the request to the wrong place.
+  const s = localStorage.getItem("arclamp.srv");
+  if (s && hostOf(s) === pageHost) $("srv").value = s;
+  if (localStorage.getItem("arclamp.tok")) { $("tok").value = localStorage.getItem("arclamp.tok"); $("rem").checked = true; }
+}
+
+function loadAll() {
+  return Promise.all([api("/v1/scene"), api("/v1/lights")]).then(function (res) {
+    scene = res[0];
+    const larr = (res[1] && res[1].lights) || [];
+    lightsById = {};
+    channelOrder = {};
+    $("lights").innerHTML = "";
+    larr.forEach(function (l) {
+      lightsById[l.id] = l;
+      channelOrder[l.id] = l.channels.map(function (c) { return c.name; });
+      const card = document.createElement("div");
+      card.className = "light";
+      card.innerHTML = "<b>#" + l.id + "</b> " + esc(l.type) + "<br>" +
+        l.channels.map(function (c) { return esc(c.name) + ":" + c.depth; }).join(" ");
+      $("lights").appendChild(card);
+    });
+    renderRoomForm();
+    renderScene();
+    buildPreview();
+  });
+}
+
+// Build one swatch card per physical light; live-updated by the stream.
+function buildPreview() {
+  const pv = $("preview");
+  pv.innerHTML = "";
+  Object.keys(lightsById).forEach(function (id) {
+    const l = lightsById[id];
+    const card = document.createElement("div");
+    card.className = "lamp";
+    card.innerHTML =
+      '<div class="swatch" id="sw_' + id + '"></div>' +
+      '<div class="lbl">' + id + '</div>' +
+      '<div class="tip"><b>Light #' + id + ' (' + esc(l.type) + ')</b><br/>' +
+      l.channels.map(function (c) {
+        return esc(c.name) + ': <span class="tv" data-id="' + id + '" data-ch="' + esc(c.name) + '"></span>';
+      }).join('<br/>') +
+      '</div>';
+    pv.appendChild(card);
+  });
+}
+
+// Map a light's channel values to a CSS color. Channels are independent
+// additive emitters (real lights): each sums and clamps. This keeps fades and
+// color shifts visible instead of washing everything to white.
+function lightColor(ch) {
+  const get = (n) => (ch[n] === undefined ? 0 : ch[n]);
+  const r = get("red"), g = get("green"), b = get("blue");
+  const cold = get("cold"), warm = get("warm"), bright = get("brightness");
+  const hasBright = ch.brightness !== undefined;
+  let R = r, G = g, B = b;
+  if (hasBright) { R += bright; G += bright; B += bright; }
+  if (cold > 0) { R += cold; G += cold * 0.94; B += cold * 0.86; }   // cool white
+  if (warm > 0) { R += warm; G += warm * 0.72; B += warm * 0.36; }   // warm amber
+  R = Math.min(255, Math.round(R));
+  G = Math.min(255, Math.round(G));
+  B = Math.min(255, Math.round(B));
+  return "rgb(" + R + "," + G + "," + B + ")";
+}
+
+function renderPreview(lights) {
+  (lights || []).forEach(function (l) {
+    const sw = document.getElementById("sw_" + l.id);
+    if (!sw) return;
+    sw.style.backgroundColor = lightColor(l.channels);
+    document.querySelectorAll(".tip .tv[data-id='" + l.id + "']").forEach(function (t) {
+      t.textContent = l.channels[t.dataset.ch] !== undefined ? l.channels[t.dataset.ch] : 0;
+    });
+  });
+}
+
+function renderRoomForm() {
+  const names = {};
+  Object.keys(lightsById).forEach(function (id) {
+    lightsById[id].channels.forEach(function (c) { names[c.name] = true; });
+  });
+  $("allchan").innerHTML = "";
+  Object.keys(names).sort().forEach(function (n) {
+    const lab = document.createElement("label");
+    lab.style.marginRight = "8px";
+    lab.innerHTML = esc(n) + '=<input type="text" size="2" data-rt="' + n + '" value="' + (n === "cold" || n === "warm" ? "255" : "0") + '">';
+    $("allchan").appendChild(lab);
+  });
+  $("allchan").appendChild(document.createTextNode(" "));
+  $("setroom").onclick = function () {
+    const all = {};
+    document.querySelectorAll("[data-rt]").forEach(function (i) { all[i.dataset.rt] = +i.value || 0; });
+    api("/v1/shader/0", { method: "PUT", body: { all: all } })
+      .then(loadAll)
+      .catch(function (e) { setErr("roomerr", e.message); });
+  };
+}
+
+function renderScene() {
+  const tbody = $("sceneBody");
+  tbody.innerHTML = "";
+  scene.forEach(function (d) {
+    const tr = document.createElement("tr");
+    const isRoom = d.id === 0;
+    tr.innerHTML =
+      "<td>" + d.id + "</td><td>" + d.position + "</td>" +
+      '<td class="state ' + d.state + '">' + d.state + "</td>" +
+      '<td><span class="' + (d.muted ? 'muted">muted' : '">-') + "</span></td>" +
+      "<td>" + (isRoom ? "&lt;roomtone template&gt;" : esc(d.script.slice(0, 60) + (d.script.length > 60 ? "…" : ""))) + "</td>" +
+      "<td>" + esc(d.modified_by || d.created_by || "") + "</td><td class='row'></td>";
+    const act = tr.querySelector(".row");
+    if (isRoom) {
+      act.appendChild(btn("Edit roomtone", function () { $("roombox").scrollIntoView(); }));
+    } else {
+      act.appendChild(btn("Edit", function () {
+        $("newScript").value = d.script;
+        $("newShader").textContent = "Save shader #" + d.id;
+        $("newScript").dataset.id = d.id;
+        window.scrollTo(0, document.body.scrollHeight);
+      }));
+      act.appendChild(btn(d.muted ? "Unmute" : "Mute", function () {
+        api("/v1/shader/" + d.id + "/muted", { method: "POST", body: { muted: !d.muted } }).then(loadAll).catch(function (e) { setErr("newErr", e.message); });
+      }));
+      const mv = document.createElement("select");
+      mv.innerHTML = '<option value="">move…</option><option value="top">top</option><option value="bottom">bottom</option>';
+      for (let i = 1; i <= scene.length; i++) { const o = document.createElement("option"); o.value = i; o.textContent = i; mv.appendChild(o); }
+      mv.onchange = function () {
+        if (!mv.value) return;
+        api("/v1/shader/" + d.id + "/position", { method: "POST", body: { position: mv.value } }).then(loadAll).catch(showStatusErr);
+      };
+      act.appendChild(mv);
+      act.appendChild(btn("Delete", function () {
+        api("/v1/shader/" + d.id, { method: "DELETE" }).then(loadAll).catch(showStatusErr);
+      }));
+    }
+    tbody.appendChild(tr);
+  });
+}
+function btn(label, cb) { const b = document.createElement("button"); b.textContent = label; b.onclick = cb; return b; }
+function showStatusErr(e) { setStatus(e.message, "err"); }
+
+$("connect").onclick = function () {
+  saveLocal();
+  loadAll().then(function () { setStatus("connected @" + new Date().toLocaleTimeString(), "ok"); })
+    .catch(function (e) { setStatus(e.message, "err"); });
+};
+
+$("newShader").onclick = function () {
+  const script = $("newScript").value;
+  const id = $("newScript").dataset.id;
+  if (id) {
+    api("/v1/shader/" + id, { method: "PUT", body: { script: script } })
+      .then(function () {
+        delete $("newScript").dataset.id;
+        $("newScript").value = "";
+        $("newShader").textContent = "Create shader";
+        return loadAll();
+      })
+      .catch(function(e){ setErr("newErr", e.message); });
+  } else {
+    const rawPos = $("newPos").value.trim() || "bottom";
+    const pos = (rawPos === "top" || rawPos === "bottom") ? rawPos : Number(rawPos);
+    api("/v1/scene/shader", { method: "POST", body: { script: script, position: pos } })
+      .then(function () { $("newScript").value = ""; return loadAll(); })
+      .catch(function(e){ setErr("newErr", e.message); });
+  }
+};
+
+// --- demos ---
+const DEMOS = [
+  { name: "warm breathe (all BR)", script: `function update(prev, curr, init){
+  var out = Math.round(120 + 115 * Math.sin(curr / 700));
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:out, warm:Math.round(out*0.75) } });
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "rainbow sweep (all RGB)", script: `function update(prev, curr, init){
+  var p = (curr % 4000) / 4000;
+  function c(o){ return Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+o)))); }
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    lights.push({ id: id, channels: { red:c(0), green:c(0.33), blue:c(0.66), cold:0, warm:0 } });
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "par pulse (all 8)", script: `function update(prev, curr, init){
+  var b = Math.round(255 * (0.5 + 0.5*Math.sin(curr/300)));
+  var lights = [];
+  for (var id = 57; id <= 64; id++) {
+    lights.push({ id: id, channels: { brightness: b } });
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "candle flicker (all)", script: `function update(prev, curr, init){
+  var c = Math.min(255, Math.round(210 + 40*Math.sin(curr/13) + 30*Math.sin(curr/57)));
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    lights.push({ id: id, channels: { red:Math.round(c*0.9), green:Math.round(c*0.6), blue:Math.round(c*0.2), cold:c, warm:255 } });
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "strobe (all on/off)", script: `function update(prev, curr, init){
+  var on = Math.floor(curr/90) % 2 === 0;
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    lights.push({ id: id, channels: { red:on?255:0, green:on?255:0, blue:on?255:0, cold:on?255:0, warm:on?255:0 } });
+  }
+  for (var id = 57; id <= 64; id++) {
+    lights.push({ id: id, channels: { brightness: on?255:0 } });
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "chase loop (one at a time)", script: `function update(prev, curr, init){
+  var step = Math.floor(curr/250) % 64;
+  var lights = [];
+  for (var id = 1; id <= 64; id++) {
+    var on = (id-1) === step;
+    if (id <= 56) {
+      lights.push({ id: id, channels: { red:on?255:0, green:0, blue:0, cold:on?255:0, warm:0 } });
+    } else {
+      lights.push({ id: id, channels: { brightness: on?255:0 } });
+    }
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "full-grid wave (all 64)", script: `function update(prev, curr, init){
+  var lights = [];
+  var pos = (curr % 8000) / 8000;
+  for (var id = 1; id <= 64; id++) {
+    var phase = (id / 64) - pos + 1; if (phase < 0) phase += 1;
+    var on = Math.round(230 * Math.pow(Math.sin(phase * Math.PI), 6));
+    if (id <= 56) {
+      lights.push({ id: id, channels: { red: Math.min(255,on+20), green:0, blue:0, cold:on, warm:Math.round(on*0.5) } });
+    } else {
+      lights.push({ id: id, channels: { brightness: on } });
+    }
+  }
+  return { initial_time: init, lights: lights };
+}` },
+  { name: "all off (reset)", script: `function update(prev, curr, init){
+  var lights = [];
+  for (var id = 1; id <= 64; id++) {
+    lights.push({ id: id, channels: (id <= 56) ? { red:0,green:0,blue:0,cold:0,warm:0 } : { brightness: 0 } });
+  }
+  return { initial_time: init, lights: lights };
+}` },
+];
+
+
+(function () {
+  const sel = $("demo");
+  DEMOS.forEach(function (o, i) {
+    const op = document.createElement("option");
+    op.value = i;
+    op.textContent = o.name;
+    sel.appendChild(op);
+  });
+  $("fillDemo").onclick = function () {
+    const d = DEMOS[$("demo").value];
+    if (!d) return;
+    delete $("newScript").dataset.id;
+    $("newShader").textContent = "Create shader";
+    $("newScript").value = d.script;
+    setErr("demoErr", "");
+    document.getElementById("newScript").scrollIntoView();
+  };
+  $("sendDemo").onclick = function () {
+    const d = DEMOS[$("demo").value];
+    if (!d) return;
+    delete $("newScript").dataset.id;
+    $("newShader").textContent = "Create shader";
+    api("/v1/scene/shader", { method: "POST", body: { script: d.script, position: "bottom" } })
+      .then(loadAll)
+      .then(function () { setStatus("sent demo: " + d.name, "ok"); })
+      .catch(function (e) { setErr("demoErr", e.message); });
+  };
+})();
+
+// --- stream ---
+$("streamBtn").onclick = function () {
+  if (ws) {
+    ws.close(); ws = null;
+    $("streamBtn").textContent = "Start stream";
+    $("streamState").textContent = "stopped";
+    renderStream(null);
+    return;
+  }
+  const base = $("srv").value.replace(/^http/, "ws").replace(/\/+$/, "");
+  const q = "?access_token=" + encodeURIComponent($("tok").value) + ($("fulljson").checked ? "&full=json" : "");
+  ws = new WebSocket(base + "/v1/scene/ws" + q);
+  ws.binaryType = "arraybuffer";
+  $("streamTbl").innerHTML = "<table><thead><tr><th>id</th><th>channel</th><th>value</th></tr></thead><tbody></tbody></table>";
+  ws.onopen = function () { $("streamBtn").textContent = "Stop stream"; $("streamState").textContent = "streaming"; };
+  ws.onclose = function () {
+    $("streamBtn").textContent = "Start stream";
+    $("streamState").textContent = "closed";
+    ws = null;
+  };
+  ws.onerror = function () { $("streamState").textContent = "stream errored (server down?)"; };
+  ws.onmessage = function (ev) {
+    if (typeof ev.data === "string") {
+      try { renderJSON(JSON.parse(ev.data)); } catch (e) {}
+    } else {
+      renderBinary(new DataView(ev.data));
+    }
+  };
+};
+
+function renderJSON(obj) { renderStream((obj && obj.lights) || [], obj && obj.initial_time); }
+
+function decodeBinary(dv) {
+  // §7.3: initial_time i64 LE, light_count u16 LE, format_rev u16 LE,
+  // then per light: id u8, chan_mask u8, values (present channels in order).
+  const initT = Number(dv.getBigInt64(0, true));
+  const count = dv.getUint16(8, true);
+  let off = 12;
+  const lights = [];
+  for (let i = 0; i < count; i++) {
+    const id = dv.getUint8(off++);
+    const mask = dv.getUint8(off++);
+    const order = channelOrder[id] || [];
+    const ch = {};
+    for (let b = 0; b < 8; b++) {
+      if (mask & (1 << b)) ch[order[b] || ("ch" + b)] = dv.getUint8(off++);
+    }
+    lights.push({ id: id, channels: ch });
+  }
+  return { initial_time: initT, lights: lights };
+}
+
+function renderBinary(buf) {
+  let obj;
+  try { obj = decodeBinary(buf); } catch (e) { return; }
+  renderStream(obj.lights, obj.initial_time);
+}
+
+const prevVals = {};
+function renderStream(lights, initT) {
+  renderPreview(lights);
+  const tbl = $("streamTbl");
+  if (!lights) { tbl.innerHTML = ""; return; }
+  let body = tbl.querySelector("tbody");
+  if (!body) {
+    tbl.innerHTML = "<table><thead><tr><th>id</th><th>channel</th><th>value</th></tr></thead><tbody></tbody></table>";
+    body = tbl.querySelector("tbody");
+  }
+  body.innerHTML = "";
+  lights.forEach(function (l) {
+    Object.keys(l.channels).sort().forEach(function (c) {
+      const v = l.channels[c];
+      const prev = prevVals[l.id + ":" + c];
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td>" + l.id + "</td><td>" + esc(c) + "</td><td class='" + (prev !== undefined && prev !== v ? "chg" : "") + "'>" + v + "</td>";
+      body.appendChild(tr);
+      prevVals[l.id + ":" + c] = v;
+    });
+  });
+}
+
+restoreLocal();
+</script>
+</body>
+</html>

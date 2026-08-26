@@ -1,0 +1,55 @@
+# ---- Editor / IDE ----
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+*.tmp
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- Go ----
+# Binaries (anchored per-dir; matches backend/bin/ and any subdir bin/)
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary, built with `go test -c`
+*.test
+
+# Coverage output
+*.out
+*.prof
+*.profraw
+*.profdata
+coverage.*
+
+# Dependency / module cache
+vendor/
+
+# ---- JavaScript / Node ----
+node_modules/
+npm-debug.log*
+yarn-error.log*
+package-lock.json.tmp
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+env/
+
+# ---- Runtime / local dev artifacts ----
+audit.log
+service_tokens.json
