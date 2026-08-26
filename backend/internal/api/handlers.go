@@ -196,7 +196,15 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, s.mgr.HealthReport())
+	radios := []RadioHealth{}
+	if s.radioHealth != nil {
+		radios = s.radioHealth()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"nodes":   s.mgr.HealthReport(),
+		"radios":  radios,
+		"dry_run": s.dryRun,
+	})
 }
 
 // --- helpers ---

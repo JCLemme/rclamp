@@ -430,3 +430,60 @@ func TestAuditLineHasTs(t *testing.T) {
 		t.Fatalf("audit line missing ts: %s", line)
 	}
 }
+
+func TestHealthPayload(t *testing.T) {
+	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}]}`
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.Run(ctx)
+	t.Cleanup(cancel)
+	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
+	verifier := auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken})
+
+	// Live rig shape: radios present, dry_run false.
+	srv := New(mgr, &cfg, verifier, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil,
+		WithRadioHealth(func() []RadioHealth {
+			return []RadioHealth{{Name: "base-a", Connected: true, Channel: 3}}
+		}))
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	code, body := do(t, ts, "GET", "/v1/scene/health", "")
+	if code != 200 {
+		t.Fatalf("health: %d", code)
+	}
+	for _, want := range []string{`"nodes":[`, `"radios":[`, `"name":"base-a"`, `"dry_run":false`, `"connected":true`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("health body missing %q: %s", want, body)
+		}
+	}
+}
+
+func TestHealthDryRun(t *testing.T) {
+	cfgRaw := `{"id_width":1,"lights":[]}`
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.Run(ctx)
+	t.Cleanup(cancel)
+	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
+	verifier := auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken})
+	// No WithRadioHealth: broadcast never built in dry-run -> empty radios.
+	srv := New(mgr, &cfg, verifier, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil, WithDryRun())
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	code, body := do(t, ts, "GET", "/v1/scene/health", "")
+	if code != 200 || !strings.Contains(body, `"dry_run":true`) || !strings.Contains(body, `"radios":[]`) {
+		t.Fatalf("dry-run health: %d %s", code, body)
+	}
+}

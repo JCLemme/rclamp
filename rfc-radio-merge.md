@@ -392,7 +392,7 @@ Implications to carry through:
 
 ---
 
-## 11. IMPLEMENTATION STATUS (2026-08-26, Step A done)
+## 11. IMPLEMENTATION STATUS (2026-08-26, Steps A-D + radioctl done)
 
 The RFC's earlier sections (§1 mismatches, §2, §3 plan) document the design and the original
 driver state. Below is what is now DONE versus pending.
@@ -414,10 +414,30 @@ driver state. Below is what is now DONE versus pending.
 - **Build environment note**: /tmp is a ~2.9G tmpfs ~98% full; the v8go cgo compile needed
   GOTMPDIR/TMPDIR pointed at $HOME (78G free) to build. Not committed.
 
-### NOT DONE (deferred design, unchanged)
+### DONE (Steps B, C, D + radioctl + health)
 
-- radios.json config + parsing (Step B).
-- RadioSink mapping + lifecycle wiring (Step C).
-- radioctl CLI (section 7).
-- radio health piggyback on existing /v1/scene/health (section 10).
-- `internal/broadcast` unit tests (deferred with the RadioSink).
+- **radios.json config + parsing (Step B)**: new `internal/radios` package loads a
+  boot-time `radios.json` (global RF default + per-base overrides, discovery globs,
+  light->bulb bindings) and builds `[]*broadcast.Station`. New `-radios` flag in
+  `cmd/arclamp`. Example at `backend/deploy/radios.json`. Linux `/dev/ttyACM*` glob default.
+- **RadioSink + lifecycle (Step C)**: `sink.RadioSink` consumes `*state.State`, maps
+  RGBCW channels (red/green/blue->R/G/B, cold->CW, warm->WW), drops non-RGBCW lights
+  (PAR30 `brightness`) and ids > 255, and calls `orch.SetLights`. Replaces the byte-blob
+  `Transmitter` seam on the colour path. `main.go` builds/Starts the broadcast in live
+  mode only; `--dry-run` registers neither the ws sink nor any radio implementation
+  (LogSink + LogTransmitter only). `orch.Stop()` on shutdown.
+- **radioctl CLI (section 7)**: `cmd/radioctl`, all driver fns (ping/status/config/send/
+  light/precise/dfu/reboot/legacy-dfu/config/keepalive/set-*). `--port` direct path or
+  `--base` discovery; BulbCommands use a wall-clock-seeded fresh seq.
+- **Radio health (section 10)**: `GET /v1/scene/health` now returns `{nodes, radios,
+  dry_run}`. `radios` is a projection of `broadcast.Stats()` per station; `dry_run:true`
+  with `radios:[]` in simulation. Backward-compatible: the per-node `nodes` array keeps
+  its `Health` shape.
+- **Tests**: `internal/radios` config parse/resolve tests, `sink.RadioSink` mapping
+  (RGBCW, brightness-skip, id-range-skip, cold->CW), `internal/broadcast` unit tests
+  (SetLights/snapshot, station lookup, command routing, rebind, seq). API health payload
+  tests (live + dry-run shapes).
+
+### NOT DONE (unchanged, deferred)
+
+- Nothing structural remains (see §9's fleet/radio-count planning).

@@ -19,6 +19,8 @@ import (
 
 	"arclamp/internal/api"
 	"arclamp/internal/auth"
+	"arclamp/internal/broadcast"
+	"arclamp/internal/radios"
 	"arclamp/internal/scene"
 	"arclamp/internal/sink"
 	"arclamp/internal/state"
@@ -43,7 +45,8 @@ func run(args []string) error {
 	sandboxBin := fs.String("sandbox", "sandbox", "sandbox binary path")
 	addr := fs.String("addr", ":8080", "HTTP listen address")
 	devToken := fs.String("dev-token", "", "in-memory dev token escape hatch")
-	dryRun := fs.Bool("dry-run", false, "log states only; skip ws/transmitter sinks")
+	dryRun := fs.Bool("dry-run", false, "simulation only: log states; no ws sink, no radio broadcast")
+	radiosPath := fs.String("radios", "radios.json", "radio deployment config")
 	fs.Parse(args)
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -73,16 +76,33 @@ func run(args []string) error {
 
 	mgr := scene.New(cfg, configRaw, *sandboxBin, preludeSrc, logger)
 
-	// Sinks: log always; ws + transmitter unless --dry-run (§9).
+	// Sinks. Log always. Dry-run is the log-only mode: LogTransmitter prints the
+	// colour bytes but no ws sink and no radio implementation is built (§6.4,
+	// §10). Live mode registers the ws stream and the RadioSink over the
+	// broadcast driver (replacing the byte-blob Transmitter seam in the colour
+	// path).
 	mgr.RegisterSink(sink.NewLogSink(os.Stdout))
 	wsSink := sink.NewWebSocketSink(mgr.Layout(), logger)
-	if !*dryRun {
-		mgr.RegisterSink(wsSink)
+	var orch *broadcast.Broadcaster
+	if *dryRun {
 		mgr.RegisterSink(sink.NewTransmitterSink(&sink.LogTransmitter{W: os.Stdout}, logger))
+	} else {
+		mgr.RegisterSink(wsSink)
+		rcfg, err := radios.Load(*radiosPath)
+		if err != nil {
+			return fmt.Errorf("radios: %w", err)
+		}
+		orch = broadcast.New(rcfg.BuildStations())
+		orch.DiscoverGlobs = rcfg.DiscoveryGlobs()
+		mgr.RegisterSink(sink.NewRadioSink(orch, logger))
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	if orch != nil {
+		orch.Start(ctx)
+	}
 
 	runDone := make(chan struct{})
 	go func() {
@@ -112,7 +132,25 @@ func run(args []string) error {
 		auditOut = f
 	}
 
-	srv := api.New(mgr, cfg, verifier, wsSink, logger, *sandboxBin, preludeSrc, auditOut, cfg.CorsAllowedOrigins)
+	opts := []api.Option{}
+	if *dryRun {
+		opts = append(opts, api.WithDryRun())
+	} else {
+		opts = append(opts, api.WithRadioHealth(func() []api.RadioHealth {
+			stats := orch.Stats()
+			out := make([]api.RadioHealth, 0, len(stats))
+			for _, st := range stats {
+				out = append(out, api.RadioHealth{
+					Name: st.Name, Connected: st.Connected, Port: st.Port,
+					Channel: st.Channel, Rate: uint8(st.Rate), PPS: st.PPS, Drain: st.Drain,
+					QDepth: st.QDepth, TxTotal: st.TxTotal, Dropped: st.Dropped,
+					TxErr: st.TxErr, TxFail: st.TxFail, LatAvgUS: st.LatAvgUS, LatMaxUS: st.LatMaxUS,
+				})
+			}
+			return out
+		}))
+	}
+	srv := api.New(mgr, cfg, verifier, wsSink, logger, *sandboxBin, preludeSrc, auditOut, cfg.CorsAllowedOrigins, opts...)
 	httpSrv := &http.Server{Addr: *addr, Handler: srv.Handler()}
 	go func() {
 		logger.Info("listening", "addr", *addr)
@@ -126,6 +164,9 @@ func run(args []string) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutCtx)
+	if orch != nil {
+		orch.Stop()
+	}
 	<-runDone // wait for sandbox teardown and websocket hub close (§8.4)
 	return nil
 }

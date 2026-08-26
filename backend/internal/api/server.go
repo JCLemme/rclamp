@@ -34,14 +34,54 @@ type Server struct {
 	sandboxBin   string
 	prelude      func() string
 	allowOrigins []string // empty = dev permissive (CORS * + open WS origin); M10.2
+
+	radioHealth func() []RadioHealth
+	dryRun      bool
 }
 
-func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, ws *sink.WebSocketSink, logger *slog.Logger, sandboxBin string, prelude func() string, audit io.Writer, allowOrigins []string) *Server {
-	return &Server{
+// RadioHealth is one base station's projection of broadcast.Stats, for the
+// health endpoint (§10).
+type RadioHealth struct {
+	Name      string  `json:"name"`
+	Connected bool    `json:"connected"`
+	Port      string  `json:"port,omitempty"`
+	Channel   uint8   `json:"channel"`
+	Rate      uint8   `json:"rate"`
+	PPS       float64 `json:"pps"`
+	Drain     float64 `json:"drain"`
+	QDepth    uint16  `json:"qdepth"`
+	TxTotal   uint32  `json:"tx_total"`
+	Dropped   uint32  `json:"dropped"`
+	TxErr     uint32  `json:"tx_err"`
+	TxFail    uint32  `json:"tx_fail"`
+	LatAvgUS  uint32  `json:"lat_avg_us"`
+	LatMaxUS  uint32  `json:"lat_max_us"`
+}
+
+// Option configures a Server.
+type Option func(*Server)
+
+// WithRadioHealth sets the provider for the health endpoint's radios array.
+func WithRadioHealth(fn func() []RadioHealth) Option {
+	return func(s *Server) { s.radioHealth = fn }
+}
+
+// WithDryRun marks the run as simulation-only (no broadcast built): the
+// health payload reports dry_run:true with an empty radios array.
+func WithDryRun() Option {
+	return func(s *Server) { s.dryRun = true }
+}
+
+func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, ws *sink.WebSocketSink, logger *slog.Logger, sandboxBin string, prelude func() string, audit io.Writer, allowOrigins []string, opts ...Option) *Server {
+	s := &Server{
 		mgr: mgr, cfg: cfg, verifier: verifier, ws: ws, logger: logger,
 		audit: audit, sandboxBin: sandboxBin, prelude: prelude,
 		allowOrigins: allowOrigins,
 	}
+	for _, o := range opts {
+		o(s)
+	}
+	return s
 }
 
 func identityFrom(ctx context.Context) (auth.Identity, bool) {
