@@ -14,3 +14,7 @@ github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20250515043113-5dcc98077472 h1:6g
 github.com/tommie/v8go/deps/linux_amd64 v0.0.0-20250515043113-5dcc98077472/go.mod h1:ZKG7g6Rah4/ZRzb07qFrQI/EPSm2PMj1cN/9y4fxgO8=
 github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20250515043113-5dcc98077472 h1:M4fdTyPWq8UbO1OY/5nwCkC3iOIVVfD1YrxnNANRm4U=
 github.com/tommie/v8go/deps/linux_arm64 v0.0.0-20250515043113-5dcc98077472/go.mod h1:B/myVnZ82IRgW//OzDnHArcOzW8Yq7FbWnMnYPbZ0Hc=
+go.bug.st/serial v1.8.0 h1:ZtnmN8aYXtPlTghwSvDWPHKBHL9TM6oFDa+KpSn4SQE=
+go.bug.st/serial v1.8.0/go.mod h1:d0MmS16Qt9b1m06yoYRNUXhRRTJV5Qg2S5EKqQtnayQ=
+golang.org/x/sys v0.43.0 h1:Rlag2XtaFTxp19wS8MXlJwTvoh8ArU6ezoyFsMyCTNI=
+golang.org/x/sys v0.43.0/go.mod h1:4GL1E5IUh+htKOUEOaiffhrAeqysfVGipDYzABqnCmw=

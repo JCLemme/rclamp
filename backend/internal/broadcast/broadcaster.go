@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"stelle/internal/radio"
+	"arclamp/internal/radio"
 )
 
 var (
