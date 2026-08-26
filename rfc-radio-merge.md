@@ -47,7 +47,7 @@ cover exactly:
   seq-managed BulbCommand, per-broadcaster pacing (shallow-queue regulator), reconnect,
   connect by **memorized identity** (base's `Name`), `Stats`,
   `TriggerDFU/SetConfig/Reboot/TriggerLegacyDFU`.
-- `Broadcaster`: one radio. `BulbBinding{Light string, ID uint8}` maps a logical light →
+- `Station`: one radio. `BulbBinding{Light string, ID uint8}` maps a logical light →
   on-air bulb id.
 - `DiscoverGlobs` for serial-port discovery (default is **macOS** `/dev/cu.usbmodem*`).
 
@@ -59,7 +59,7 @@ cover exactly:
 | M2 | **Physical model**: 5-channel RGBCW `Color` vs. arbitrary-channel config incl. **PAR30** (`brightness`) | `radio.Color{R,G,B,WW,CW}`; PAR30 `on/off` + `brightness≥128` have no wire slot | The `brightness`/on-off spotlight has **no achievable representation** on this radio protocol |
 | M3 | **ID width**: backend `id_width` 1|2 bytes (≤65535) | `radio.Entry.ID` and `BulbBinding.ID` are **`uint8` (0–255)** | Lights with id > 255 can't be addressed; must constrain or chunk-route |
 | M4 | **State→driver shape**: backend ships `*state.State` (complete, name-keyed channels) | driver wants a per-light latest-`Color` | `Transmitter.Write([]byte)` seam is the wrong abstraction — no header info; a proper sink must derive `Color` from state |
-| M5 | **Broadcaster/radio config absent** | Orchestrator needs base-boundary identity, per-base channel/rate/bw/tx, and bulb-binding table at runtime | `lights.json` has no notion of radios/broadcasters/bulb ids — needs a new deployment config |
+| M5 | **Station/radio config absent** | Broadcaster needs base-boundary identity, per-base channel/rate/bw/tx, and bulb-binding table at runtime | `lights.json` has no notion of radios/stations/bulb ids — needs a new deployment config |
 | M6 | **Port globs** default to macOS | Backend runs **linux/arm64** (`/dev/ttyACM*`) | Set `DiscoverGlobs`; `radio.Discover` default is `cu.usbmodem*` |
 | M7 | **Channel→color mapping ambiguity** | backend `cold`(7000K)/`warm`(2800K) vs `Color.CW/WW` | Need an explicit mapping (likely cold→CW, warm→WW) — verify with firmware |
 
@@ -85,7 +85,7 @@ Leave `lights.json` untouched. Add a separate config (e.g. `radios.json`) descri
 - **bulb bindings**: `light_id → {base, bulb_id}` (the light→broadcaster index),
 - pacing tuning (optional) if defaults don't fit.
 
-Parse in `main()` to construct `[]*broadcast.Broadcaster` → `broadcast.New(...)`.
+Parse in `main()` to construct `[]*broadcast.Station` → `broadcast.New(...)`.
 Set `DiscoverGlobs` to `/dev/ttyACM*` (Linux) via config.
 
 ### Step C — replace the transmitter sink with a broadcast-backed driver
@@ -243,11 +243,11 @@ Not decided yet; the two options under debate are:
 - **(b) config file** - express them in a deployment config alongside radios.json.
 
 The driver is already parameterized (`radio.Device.SetChannel/SetRate/SetBandwidth/
-SetTxPower`, and each Broadcaster applies per-radio values), so nothing about the driver
+SetTxPower`, and each Station applies per-radio values), so nothing about the driver
 forces compile-time: the question is purely where the *chosen values* live.
 
-The system is already multi-radio capable: `Orchestrator` runs `[]*Broadcaster` and
-`Broadcaster(name)` routes per identity, so "N radios" requires no structural change - it
+The system is already multi-radio capable: `Broadcaster` runs `[]*Station` and
+`Station(name)` routes per identity, so "N radios" requires no structural change - it
 only asks for per-base configuration values.
 
 ### Provisional recommendation leaning (b) config file, with enum-typed constants
@@ -257,7 +257,7 @@ only asks for per-base configuration values.
   radio, which matters on a live rig.
 - Multiple radios => each base naturally carries its own channel/rate/bandwidth/tx-power
   entry in the config (radios.json), which folds naturally into bags the current
-  Broadcaster already reads.
+  Station already reads.
 - The *value sets* (wifi_phy_rate_t for `Rate`, HT20/HT40 for bandwidth) are still declared
   as typed constants/enum in the driver (compile-time), so config strings map onto a pinned
   set. Only the *chosen* value is runtime config.
@@ -272,7 +272,7 @@ is the shape, and how many radios we genuinely expect (1 vs many structs in radi
 
 - ~2-3 radios, ~200 bulbs total, but **not for a while**. Confirms multi-radio is a real
   requirement, so per-base radio settings are needed (not a single compile-time constant);
-  also confirms the broadcast's `[]*Broadcaster` model is the right shape.
+  also confirms the broadcast's `[]*Station` model is the right shape.
 
 ### Config-file clarification (what gets loaded)
 
@@ -334,7 +334,7 @@ Resolved by the driver's design + `--dry-run`; two modes:
 1. **Pure simulation / CI (no radios):** run the backend with `--dry-run`. The radio sink
    is not registered at all - today's LogSink-only behavior, zero regression.
 2. **Live rig, zero radios connected:** run normally (no `--dry-run`). The broadcast
-   tolerates no connected bases gracefully: each Broadcaster worker does
+   tolerates no connected bases gracefully: each Station worker does
    `if d == nil { continue }` (state stays in the table), `connManager` retries with
    backoff (200ms -> 3s) forever, and reconnects when a base appears. Desired colours are
    retained and resent on reconnect. So the backend stays up; only the final radio sink is
@@ -342,7 +342,7 @@ Resolved by the driver's design + `--dry-run`; two modes:
 
 No new no-radio code path is needed - the driver's reconnect/retain design covers it.
 
-**Health signalling (scoped):** `broadcast.Stats()` reports per-broadcaster
+**Health signalling (scoped):** `broadcast.Stats()` reports per-station
 connected/port/tx-drain, so an operator can tell "simulating" from "radio gone". For v1:
 log connect/disconnect (via existing sinks), and defer a `/v1` stats endpoint until the
 fleet build-out. Nothing required to run headless.
@@ -351,7 +351,7 @@ fleet build-out. Nothing required to run headless.
 
 No new endpoint. `GET /v1/scene/health` (currently returns `[]Health`, the per-shader-node
 runtime status) gains a `radios` field: an array populated from `broadcast.Stats()`
-(one entry per Broadcaster: name, connected, port, channel, rate, qdepth, tx/drain).
+(one entry per Station: name, connected, port, channel, rate, qdepth, tx/drain).
 
 - Wiring: `api.Server` gets a reference to the broadcast (a `Stats()` provider func),
   and `getHealth` returns e.g.

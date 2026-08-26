@@ -15,7 +15,7 @@ import (
 var (
 	ErrNotConnected       = errors.New("broadcaster not connected")
 	ErrUnknownLight       = errors.New("unknown light")
-	ErrUnknownBroadcaster = errors.New("unknown broadcaster")
+	ErrUnknownStation = errors.New("unknown broadcaster")
 )
 
 // PacingConfig tunes the shallow-queue regulator. Zero values take defaults.
@@ -70,13 +70,13 @@ type Stats struct {
 	LatMaxUS  uint32
 }
 
-// Broadcaster is one logical radio: it binds to a base station by its memorized
+// Station is one logical radio: it binds to a base station by its memorized
 // identity (Name), reconnects on its own, applies its radio config on connect,
 // and runs the shallow-queue pacer for the lights it serves.
 //
 // Construct with the exported fields; change radio config at runtime via the
 // Set* methods (which update the field and re-apply to the live device).
-type Broadcaster struct {
+type Station struct {
 	Name   string // memorized identity to bind to
 	Bulbs  []BulbBinding
 	Pacing PacingConfig
@@ -99,7 +99,7 @@ type Broadcaster struct {
 	st   Stats
 }
 
-func (b *Broadcaster) init() {
+func (b *Station) init() {
 	b.reconnect = make(chan struct{}, 1)
 	b.notify = make(chan struct{}, 1)
 	b.Pacing = b.Pacing.withDefaults()
@@ -108,7 +108,7 @@ func (b *Broadcaster) init() {
 	b.bulbsPtr.Store(&bl)
 }
 
-func (b *Broadcaster) currentBulbs() []BulbBinding {
+func (b *Station) currentBulbs() []BulbBinding {
 	if p := b.bulbsPtr.Load(); p != nil {
 		return *p
 	}
@@ -116,23 +116,23 @@ func (b *Broadcaster) currentBulbs() []BulbBinding {
 }
 
 // Connected reports whether a live base is currently bound.
-func (b *Broadcaster) Connected() bool { return b.connected.Load() }
+func (b *Station) Connected() bool { return b.connected.Load() }
 
 // Stats returns a snapshot of this broadcaster's health.
-func (b *Broadcaster) Stats() Stats {
+func (b *Station) Stats() Stats {
 	b.stMu.Lock()
 	defer b.stMu.Unlock()
 	return b.st
 }
 
-func (b *Broadcaster) triggerReconnect() {
+func (b *Station) triggerReconnect() {
 	select {
 	case b.reconnect <- struct{}{}:
 	default:
 	}
 }
 
-func (b *Broadcaster) applyConfig(d *radio.Device) {
+func (b *Station) applyConfig(d *radio.Device) {
 	b.cfgMu.Lock()
 	ch, rate, bw, tx := b.Channel, b.Rate, b.Bandwidth, b.TxPower
 	b.cfgMu.Unlock()
@@ -149,7 +149,7 @@ func (b *Broadcaster) applyConfig(d *radio.Device) {
 
 // ---- runtime radio controls -------------------------------------------------
 
-func (b *Broadcaster) SetChannel(ch uint8) error {
+func (b *Station) SetChannel(ch uint8) error {
 	b.cfgMu.Lock()
 	b.Channel = ch
 	b.cfgMu.Unlock()
@@ -159,7 +159,7 @@ func (b *Broadcaster) SetChannel(ch uint8) error {
 	return ErrNotConnected
 }
 
-func (b *Broadcaster) SetRate(r radio.Rate) error {
+func (b *Station) SetRate(r radio.Rate) error {
 	b.cfgMu.Lock()
 	b.Rate = r
 	b.cfgMu.Unlock()
@@ -169,7 +169,7 @@ func (b *Broadcaster) SetRate(r radio.Rate) error {
 	return ErrNotConnected
 }
 
-func (b *Broadcaster) SetBandwidth(bw uint8) error {
+func (b *Station) SetBandwidth(bw uint8) error {
 	b.cfgMu.Lock()
 	b.Bandwidth = bw
 	b.cfgMu.Unlock()
@@ -179,7 +179,7 @@ func (b *Broadcaster) SetBandwidth(bw uint8) error {
 	return ErrNotConnected
 }
 
-func (b *Broadcaster) SetTxPower(quarterDBm uint8) error {
+func (b *Station) SetTxPower(quarterDBm uint8) error {
 	b.cfgMu.Lock()
 	b.TxPower = quarterDBm
 	b.cfgMu.Unlock()
@@ -191,7 +191,7 @@ func (b *Broadcaster) SetTxPower(quarterDBm uint8) error {
 
 // Provision writes a new memorized identity to the currently-bound base. After
 // this the base answers to the new name; update Name to keep tracking it.
-func (b *Broadcaster) Provision(name string) error {
+func (b *Station) Provision(name string) error {
 	d := b.dev.Load()
 	if d == nil {
 		return ErrNotConnected
@@ -200,7 +200,7 @@ func (b *Broadcaster) Provision(name string) error {
 }
 
 // ---- connection manager: find the base by identity, (re)open, apply config ---
-func (b *Broadcaster) connManager(ctx context.Context, globs []string) {
+func (b *Station) connManager(ctx context.Context, globs []string) {
 	backoff := 200 * time.Millisecond
 	for {
 		if b.dev.Load() == nil {
@@ -240,7 +240,7 @@ func (b *Broadcaster) connManager(ctx context.Context, globs []string) {
 // tryConnect scans candidate ports, opens each ONCE, and keeps the one whose
 // memorized identity matches b.Name (avoids the open-close-reopen churn that can
 // re-enumerate a native-USB port).
-func (b *Broadcaster) tryConnect(globs []string) *radio.Device {
+func (b *Station) tryConnect(globs []string) *radio.Device {
 	if len(globs) == 0 {
 		globs = []string{"/dev/cu.usbmodem*"}
 	}
@@ -271,14 +271,14 @@ func (b *Broadcaster) tryConnect(globs []string) *radio.Device {
 	return nil
 }
 
-func (b *Broadcaster) setStat(f func(*Stats)) {
+func (b *Station) setStat(f func(*Stats)) {
 	b.stMu.Lock()
 	f(&b.st)
 	b.stMu.Unlock()
 }
 
 // ---- pacing worker: shallow-queue regulator, reconnect-aware ----------------
-func (b *Broadcaster) worker(ctx context.Context, o *Orchestrator) {
+func (b *Station) worker(ctx context.Context, o *Broadcaster) {
 	pc := b.Pacing
 	pps := 300.0
 	var prevTx uint32

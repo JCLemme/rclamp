@@ -12,7 +12,7 @@
 //     keep its tx queue near-empty (qd ≈ TargetQD). Overload then coalesces to
 //     the freshest frame in the mailbox instead of piling up stale in the base.
 //
-// Each Broadcaster binds to a base station by its memorized identity and
+// Each Station binds to a base station by its memorized identity and
 // reconnects on its own (see broadcaster.go).
 package broadcast
 
@@ -30,13 +30,13 @@ type LightID string
 // Reuse the driver's Color so callers work in one type.
 type Color = radio.Color
 
-type Orchestrator struct {
+type Broadcaster struct {
 	mu      sync.RWMutex
 	colors  map[LightID]Color
 	version uint64
 
-	bcs   []*Broadcaster
-	index map[LightID]*Broadcaster // light -> owning broadcaster
+	bcs   []*Station
+	index map[LightID]*Station // light -> owning broadcaster
 	idx2  map[LightID]uint8        // light -> on-air bulb id
 
 	// seq numbers BulbCommands: bulbs only act on a seq higher than any seen
@@ -53,11 +53,11 @@ type Orchestrator struct {
 	DiscoverGlobs []string
 }
 
-func New(bcs []*Broadcaster) *Orchestrator {
-	o := &Orchestrator{
+func New(bcs []*Station) *Broadcaster {
+	o := &Broadcaster{
 		colors: map[LightID]Color{},
 		bcs:    bcs,
-		index:  map[LightID]*Broadcaster{},
+		index:  map[LightID]*Station{},
 		idx2:   map[LightID]uint8{},
 	}
 	o.seq.Store(uint32(time.Now().Unix()))
@@ -70,8 +70,8 @@ func New(bcs []*Broadcaster) *Orchestrator {
 
 // rebuildIndex recomputes light -> (broadcaster, bulb id) from every
 // broadcaster's current bindings. Callers hold o.mu (except New, pre-Start).
-func (o *Orchestrator) rebuildIndex() {
-	idx := make(map[LightID]*Broadcaster)
+func (o *Broadcaster) rebuildIndex() {
+	idx := make(map[LightID]*Station)
 	id2 := make(map[LightID]uint8)
 	for _, b := range o.bcs {
 		for _, bind := range b.currentBulbs() {
@@ -84,10 +84,10 @@ func (o *Orchestrator) rebuildIndex() {
 
 // SetBulbs replaces a broadcaster's bulb bindings at runtime (atomically swaps
 // the worker's view and rebuilds DFU routing). Existing lights keep their colour.
-func (o *Orchestrator) SetBulbs(name string, bulbs []BulbBinding) error {
-	b := o.Broadcaster(name)
+func (o *Broadcaster) SetBulbs(name string, bulbs []BulbBinding) error {
+	b := o.Station(name)
 	if b == nil {
-		return ErrUnknownBroadcaster
+		return ErrUnknownStation
 	}
 	bl := append([]BulbBinding(nil), bulbs...)
 	b.bulbsPtr.Store(&bl)
@@ -102,7 +102,7 @@ func (o *Orchestrator) SetBulbs(name string, bulbs []BulbBinding) error {
 }
 
 // SetLights overwrites the colour of each named light. Non-blocking, latest-wins.
-func (o *Orchestrator) SetLights(updates map[LightID]Color) {
+func (o *Broadcaster) SetLights(updates map[LightID]Color) {
 	o.mu.Lock()
 	for id, c := range updates {
 		o.colors[id] = c
@@ -117,7 +117,7 @@ func (o *Orchestrator) SetLights(updates map[LightID]Color) {
 	}
 }
 
-func (o *Orchestrator) snapshot(bulbs []BulbBinding) []radio.Entry {
+func (o *Broadcaster) snapshot(bulbs []BulbBinding) []radio.Entry {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
 	entries := make([]radio.Entry, len(bulbs))
@@ -127,7 +127,7 @@ func (o *Orchestrator) snapshot(bulbs []BulbBinding) []radio.Entry {
 	return entries
 }
 
-func (o *Orchestrator) Start(ctx context.Context) {
+func (o *Broadcaster) Start(ctx context.Context) {
 	ctx, o.cancel = context.WithCancel(ctx)
 	for _, b := range o.bcs {
 		b := b
@@ -137,15 +137,15 @@ func (o *Orchestrator) Start(ctx context.Context) {
 	}
 }
 
-func (o *Orchestrator) Stop() {
+func (o *Broadcaster) Stop() {
 	if o.cancel != nil {
 		o.cancel()
 	}
 	o.wg.Wait()
 }
 
-// Broadcaster returns the broadcaster with the given identity name, or nil.
-func (o *Orchestrator) Broadcaster(name string) *Broadcaster {
+// Station returns the broadcaster with the given identity name, or nil.
+func (o *Broadcaster) Station(name string) *Station {
 	for _, b := range o.bcs {
 		if b.Name == name {
 			return b
@@ -155,7 +155,7 @@ func (o *Orchestrator) Broadcaster(name string) *Broadcaster {
 }
 
 // Stats returns a health snapshot for every broadcaster.
-func (o *Orchestrator) Stats() []Stats {
+func (o *Broadcaster) Stats() []Stats {
 	out := make([]Stats, len(o.bcs))
 	for i, b := range o.bcs {
 		out[i] = b.Stats()
@@ -165,7 +165,7 @@ func (o *Orchestrator) Stats() []Stats {
 
 // command sends a BulbCommand to the bulb behind `light`, `repeat` times on
 // whichever radio serves it. Repeats are safe: bulbs dedupe on the seq.
-func (o *Orchestrator) command(light LightID, repeat uint16, build func(seq uint32, id uint8) ([]byte, error)) error {
+func (o *Broadcaster) command(light LightID, repeat uint16, build func(seq uint32, id uint8) ([]byte, error)) error {
 	o.mu.RLock()
 	b := o.index[light]
 	id := o.idx2[light]
@@ -186,7 +186,7 @@ func (o *Orchestrator) command(light LightID, repeat uint16, build func(seq uint
 
 // TriggerDFU asks the bulb behind `light` to enter DFU mode (BulbCommand
 // EnterDfuMode), sent `repeat` times on whichever radio serves it.
-func (o *Orchestrator) TriggerDFU(light LightID, repeat uint16) error {
+func (o *Broadcaster) TriggerDFU(light LightID, repeat uint16) error {
 	return o.command(light, repeat, func(seq uint32, id uint8) ([]byte, error) {
 		return radio.BuildEnterDFU(seq, id, 0), nil
 	})
@@ -194,7 +194,7 @@ func (o *Orchestrator) TriggerDFU(light LightID, repeat uint16) error {
 
 // SetConfig sets a config key on the bulb behind `light` (BulbCommand
 // SetConfig), sent `repeat` times on whichever radio serves it.
-func (o *Orchestrator) SetConfig(light LightID, key uint16, value []byte, repeat uint16) error {
+func (o *Broadcaster) SetConfig(light LightID, key uint16, value []byte, repeat uint16) error {
 	return o.command(light, repeat, func(seq uint32, id uint8) ([]byte, error) {
 		return radio.BuildSetConfig(seq, id, 0, key, value)
 	})
@@ -202,7 +202,7 @@ func (o *Orchestrator) SetConfig(light LightID, key uint16, value []byte, repeat
 
 // Reboot asks the bulb behind `light` to reboot (BulbCommand Reboot), sent
 // `repeat` times on whichever radio serves it.
-func (o *Orchestrator) Reboot(light LightID, repeat uint16) error {
+func (o *Broadcaster) Reboot(light LightID, repeat uint16) error {
 	return o.command(light, repeat, func(seq uint32, id uint8) ([]byte, error) {
 		return radio.BuildReboot(seq, id, 0), nil
 	})
@@ -212,7 +212,7 @@ func (o *Orchestrator) Reboot(light LightID, repeat uint16) error {
 // understand the deprecated 0x01 LightUpdate DFU flag (control_flags=1,
 // control_data=bulb id). Use it to move stragglers onto firmware that speaks
 // BulbCommand; new firmware ignores the 0x01 packet entirely.
-func (o *Orchestrator) TriggerLegacyDFU(light LightID, repeat uint16) error {
+func (o *Broadcaster) TriggerLegacyDFU(light LightID, repeat uint16) error {
 	return o.command(light, repeat, func(_ uint32, id uint8) ([]byte, error) {
 		return radio.BuildLightUpdate(nil, 1, id), nil // legacy packet has no seq
 	})
