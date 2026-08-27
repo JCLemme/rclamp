@@ -29,6 +29,12 @@ const (
 	TickInterval   = 10 * time.Millisecond
 	UpdateDeadline = 100 * time.Millisecond
 	HeartbeatEvery = time.Second
+	// idlePoll is the sandbox's idle wake granularity between master beats.
+	// The orchestrator sends a STATE beat every pumpInterval; a short poll
+	// captures each beat within ~1ms of arrival (so render cadence tracks the
+	// master rather than a drifting local clock) while still letting timers
+	// and the STATUS heartbeat run between beats.
+	idlePoll = time.Millisecond
 )
 
 // Runner is the sandbox process. All V8 access happens on the Run loop.
@@ -104,7 +110,14 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		stdinDone:  make(chan struct{}),
 		terminated: make(chan struct{}),
 	}
-	r.iso = v8.NewIsolate(v8.WithResourceConstraints(32<<20, 128<<20))
+	// Pi-sized heap constraints: most shaders are tiny, so cap the initial heap
+	// at 1 MiB (V8 GCs early and the nursery stays small instead of growing to
+	// 32 MiB of committed-but-idle pages) and the hard max at 64 MiB. v8go maps
+	// the hard limit to TerminateExecution (clean#30: process exits, worker
+	// respawns) rather than an in-process abort, so a shader that genuinely
+	// needs more memory fails loudly and respawns instead of corrupting
+	// anything.
+	r.iso = v8.NewIsolate(v8.WithResourceConstraints(1<<20, 64<<20))
 	global := v8.NewObjectTemplate(r.iso)
 	r.bindGlobals(global)
 	r.ctx = v8.NewContext(r.iso, global)
@@ -139,20 +152,29 @@ func (r *Runner) Run() error {
 			return nil // isolate poisoned → respawn a clean process
 		default:
 		}
-		now := time.Now()
+		// Master-beat model: rendering is edge-triggered on STATE arrival — the
+		// orchestrator sends one STATE per pump beat, so update() runs at master
+		// cadence with all sandboxes phase-locked, instead of each process
+		// re-running on its own free-running clock. A state that arrives while
+		// update() is running coalesces in stateCh (cap 1, latest wins): a slow
+		// shader drops beats for its own lights only, never stalling anyone.
+		var beat bool
 		select {
 		case raw := <-r.scriptCh:
 			r.applyScript(raw)
+			beat = true // render promptly after a (re)load
 		case st := <-r.stateCh:
 			r.latest = st
+			beat = true
 		case fr := <-r.fetchCh:
 			r.resolveFetch(fr)
 		default:
 		}
 
+		now := time.Now()
 		r.runDueTimers(now)
 
-		if r.updateFn != nil && !r.failed && r.latest != nil {
+		if beat && r.updateFn != nil && !r.failed && r.latest != nil {
 			t0 := time.Now()
 			r.tick(now)
 			latencyMS += int64(time.Since(t0) / time.Millisecond)
@@ -172,9 +194,10 @@ func (r *Runner) Run() error {
 			latencyMS, latCount = 0, 0
 		}
 
-		if sleep := time.Until(now.Add(TickInterval)); sleep > 0 {
-			time.Sleep(sleep)
-		}
+		// Pace by beat arrival: idle-poll briefly between beats (timers and
+		// heartbeat still get serviced) so each STATE is rendered within ~1ms
+		// of arrival and cadence tracks the master's beats.
+		time.Sleep(idlePoll)
 	}
 }
 

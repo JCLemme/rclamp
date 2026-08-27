@@ -20,6 +20,7 @@ const (
 	cmdSetScript workerCmd = iota // re-send the current script
 	cmdRestart                    // respawn the sandbox process
 	cmdStop                       // stop the worker (node removed / shutdown)
+	cmdBeat                       // master pump beat: push latest state now
 )
 
 // sandboxWriteTimeout bounds a single write to the sandbox's stdin pipe. If
@@ -118,6 +119,11 @@ func (w *worker) drainCmds() (stopped bool) {
 			w.stopProcess()
 			w.spawn()
 			w.spawnSendScript()
+		case cmdBeat:
+			// Master beat: the pump drives rendering. Push the latest input
+			// state to the sandbox even if unchanged — the STATE frame IS the
+			// render trigger for the sandbox's master-aligned clock.
+			w.pushState()
 		case cmdStop:
 			w.stopGracefully()
 			return true
@@ -136,9 +142,6 @@ func (w *worker) pushState() {
 	}
 	st, seq := in.Get()
 	if st == nil {
-		return
-	}
-	if seq == w.lastPushed {
 		return
 	}
 	// Skip frames only counts real mid-run coalescing: the first push after
@@ -164,8 +167,11 @@ func (w *worker) run(ctx context.Context) {
 	defer w.mgr.wg.Done()
 	w.spawn()
 	w.spawnSendScript()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
+	// Master-beat model: there is no per-node render clock. The pump sends a
+	// cmdBeat to this worker every pumpInterval; the select wakes at master
+	// cadence and each beat pushes the latest state (the STATE frame is the
+	// sandbox's render trigger). Heartbeat watchdog runs on every wake (≈ each
+	// beat), ample for the 3s TTL.
 	for {
 		select {
 		case <-ctx.Done():
@@ -177,16 +183,14 @@ func (w *worker) run(ctx context.Context) {
 			}
 		case fr := <-w.frames:
 			w.handleFrame(fr)
-		case <-ticker.C:
-			w.pushState()
-			if !w.lastBeat.IsZero() && time.Since(w.lastBeat) > w.mgr.HKTTL &&
-				time.Since(w.lastHeartbeatSpawn) > w.mgr.HKTTL {
-				w.mgr.Logger.Warn("sandbox heartbeat timeout", "shader", w.n.id)
-				w.lastHeartbeatSpawn = time.Now()
-				w.stopProcess()
-				w.spawn()
-				w.spawnSendScript()
-			}
+		}
+		if !w.lastBeat.IsZero() && time.Since(w.lastBeat) > w.mgr.HKTTL &&
+			time.Since(w.lastHeartbeatSpawn) > w.mgr.HKTTL {
+			w.mgr.Logger.Warn("sandbox heartbeat timeout", "shader", w.n.id)
+			w.lastHeartbeatSpawn = time.Now()
+			w.stopProcess()
+			w.spawn()
+			w.spawnSendScript()
 		}
 	}
 }

@@ -248,6 +248,15 @@ func (m *Manager) roomTick(now time.Time, lastSeq *uint64) {
 			*lastSeq = 0
 		}
 	}
+	// Master-beat model: the pump is the single clock. Wake every worker so
+	// each shader renders once against its latest latched input this beat.
+	// sendCmd never blocks (lossless queue + non-blocking wake), so holding
+	// m.mu here cannot deadlock the workers.
+	for _, nd := range m.nodes {
+		if !nd.isRoom && nd.w != nil {
+			nd.w.sendCmd(cmdBeat)
+		}
+	}
 }
 
 // rebuildMailboxes rewires in/out pointers after a topology change.
