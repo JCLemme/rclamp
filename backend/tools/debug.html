@@ -17,7 +17,7 @@
   input[type=text] { width: 240px; }
   input[type=password] { width: 430px; }
   select { width: 320px; }
-  textarea { width: 100%; height: 84px; font: 13px/1.4 ui-monospace, monospace; }
+  textarea { width: 100%; height: 220px; resize: vertical; white-space: pre; overflow: auto; font: 13px/1.4 ui-monospace, monospace; }
   button { background: #262c37; color: #d8dde4; border: 1px solid #39404e; padding: 6px 12px; border-radius: 4px; cursor: pointer; }
   button:hover { background: #313a4a; }
   .err { color: #ff8a80; white-space: pre-wrap; }
@@ -49,6 +49,14 @@
          font-size: 11px; box-shadow: 0 4px 12px rgba(0,0,0,.6); white-space: nowrap; text-align: left; }
   .lamp:hover .tip { display: block; }
   .stream { max-height: 480px; overflow-y: auto; }
+  .room-slider { display: flex; align-items: center; gap: 10px; max-width: 430px; padding: 5px 0; }
+  .room-slider label { width: 84px; text-transform: capitalize; }
+  .room-slider input[type=range] { flex: 1; accent-color: #6aa2ff; cursor: pointer; }
+  .room-slider .val { width: 34px; text-align: right; color: #ffd166; font-variant-numeric: tabular-nums; }
+  .drag-handle { cursor: grab; color: #8893a3; user-select: none; margin-right: 6px; font-size: 13px; }
+  .drag-handle.dragging { cursor: grabbing; opacity: .45; }
+  tr.drop-before td { box-shadow: inset 0 2px 0 #6aa2ff; }
+  tr.drop-after td { box-shadow: inset 0 -2px 0 #6aa2ff; }
 </style>
 </head>
 <body>
@@ -57,7 +65,7 @@
 <section>
   <h2>Connection</h2>
   <label>Server <input id="srv" type="text"></label>
-  <label>Token <input id="tok" type="text" value="arclamp-demo-C7zneTG79HcnkuJwSyAwgW8H9avVtWexoZ2wvG2207U"></label>
+  <label>Token <input id="tok" type="text" value="arclamp-demo-B_XnxBFeH8gzGpcDqWd2N5N6iIxy7PyeD8CjC1Z1r9E"></label>
   <label style="font-size:12px"><input id="rem" type="checkbox"> remember token</label>
   <button id="connect">Connect / load</button>
   <span id="status" class="ok"></span>
@@ -74,9 +82,10 @@
 
 <section>
   <h2>Roomtone (shader 0)</h2>
+  <div class="hint">Tune the room-wide template; every light picks up each channel it has.</div>
   <div id="roombox">
-    <span id="allchan"></span>
-    <button id="setroom">Set all lights</button>
+    <div id="roomSliders"></div>
+    <button id="setroom">Apply roomtone</button>
     <span class="err" id="roomerr"></span>
   </div>
 </section>
@@ -89,10 +98,11 @@
 </section>
 
 <section>
-  <h2>New / edit shader</h2>
-  <textarea id="newScript" placeholder="function update(prev, current_time, initial_time) { ... return { lights: [...] }; }"></textarea>
+  <h2 id="editorTitle">Create a new shader</h2>
+  <textarea id="newScript" wrap="off" spellcheck="false" placeholder="function update(prev, current_time, initial_time) { ... return { lights: [...] }; }"></textarea>
   <label>position <input id="newPos" type="text" value="bottom" style="width:110px"></label>
   <button id="newShader">Create shader</button>
+  <button id="abortEdit" hidden>Discard</button>
   <span class="err" id="newErr"></span>
 </section>
 
@@ -189,6 +199,7 @@ function loadAll() {
       $("lights").appendChild(card);
     });
     renderRoomForm();
+    fillRoomtone();
     renderScene();
     buildPreview();
   });
@@ -248,14 +259,24 @@ function renderRoomForm() {
   Object.keys(lightsById).forEach(function (id) {
     lightsById[id].channels.forEach(function (c) { names[c.name] = true; });
   });
-  $("allchan").innerHTML = "";
+  const box = $("roomSliders");
+  box.innerHTML = "";
   Object.keys(names).sort().forEach(function (n) {
+    const row = document.createElement("div");
+    row.className = "room-slider";
     const lab = document.createElement("label");
-    lab.style.marginRight = "8px";
-    lab.innerHTML = esc(n) + '=<input type="text" size="2" data-rt="' + n + '" value="' + (n === "cold" || n === "warm" ? "255" : "0") + '">';
-    $("allchan").appendChild(lab);
+    lab.textContent = n;
+    const input = document.createElement("input");
+    input.type = "range"; input.min = 0; input.max = 255;
+    input.dataset.rt = n;
+    const def = (n === "cold" || n === "warm") ? 255 : 0;
+    input.value = def;
+    const val = document.createElement("span");
+    val.className = "val"; val.textContent = def;
+    input.addEventListener("input", function () { val.textContent = input.value; });
+    row.appendChild(lab); row.appendChild(input); row.appendChild(val);
+    box.appendChild(row);
   });
-  $("allchan").appendChild(document.createTextNode(" "));
   $("setroom").onclick = function () {
     const all = {};
     document.querySelectorAll("[data-rt]").forEach(function (i) { all[i.dataset.rt] = +i.value || 0; });
@@ -265,12 +286,32 @@ function renderRoomForm() {
   };
 }
 
+// Fill the roomtone sliders from the running server's roomtone template.
+// Runs on every load (i.e. at least once on connect) so the controls mirror
+// what is actually playing, not a client-side guess.
+function fillRoomtone() {
+  const node = (scene || []).find(function (d) { return d.id === 0; });
+  if (!node || !node.template) return;
+  // template arrives as an object (json.RawMessage); tolerate a string too.
+  let tpl = node.template;
+  if (typeof tpl === "string") { try { tpl = JSON.parse(tpl); } catch (e) { return; } }
+  const all = (tpl && tpl.all) || null;
+  if (!all) return;
+  document.querySelectorAll("[data-rt]").forEach(function (input) {
+    if (typeof all[input.dataset.rt] === "number") {
+      input.value = all[input.dataset.rt];
+      input.dispatchEvent(new Event("input"));
+    }
+  });
+}
+
 function renderScene() {
   const tbody = $("sceneBody");
   tbody.innerHTML = "";
   scene.forEach(function (d) {
     const tr = document.createElement("tr");
     const isRoom = d.id === 0;
+    tr.dataset.id = String(d.id);
     tr.innerHTML =
       "<td>" + d.id + "</td><td>" + d.position + "</td>" +
       '<td class="state ' + d.state + '">' + d.state + "</td>" +
@@ -279,12 +320,27 @@ function renderScene() {
       "<td>" + esc(d.modified_by || d.created_by || "") + "</td><td class='row'></td>";
     const act = tr.querySelector(".row");
     if (isRoom) {
-      act.appendChild(btn("Edit roomtone", function () { $("roombox").scrollIntoView(); }));
+      // roomtone is tuned from its own slider section above; keep the row clean
     } else {
+      const handle = document.createElement("span");
+      handle.className = "drag-handle";
+      handle.draggable = true;
+      handle.title = "drag to reorder";
+      handle.textContent = "⠏";
+      handle.addEventListener("dragstart", function (ev) {
+        dragId = d.id;
+        if (ev.dataTransfer) { ev.dataTransfer.effectAllowed = "move"; ev.dataTransfer.setData("text/plain", String(d.id)); }
+        this.classList.add("dragging");
+      });
+      handle.addEventListener("dragend", function () {
+        dragId = null; dragTarget = null; clearDropHint();
+        this.classList.remove("dragging");
+      });
+      act.appendChild(handle);
       act.appendChild(btn("Edit", function () {
         $("newScript").value = d.script;
-        $("newShader").textContent = "Save shader #" + d.id;
         $("newScript").dataset.id = d.id;
+        setEditorState(d.id);
         window.scrollTo(0, document.body.scrollHeight);
       }));
       act.appendChild(btn(d.muted ? "Unmute" : "Mute", function () {
@@ -308,30 +364,113 @@ function renderScene() {
 function btn(label, cb) { const b = document.createElement("button"); b.textContent = label; b.onclick = cb; return b; }
 function showStatusErr(e) { setStatus(e.message, "err"); }
 
+// --- drag-to-reorder scene rows ---
+// Native HTML5 drag off the per-row "⠿" handle. Dropping into a row's top half
+// moves the shader before it, bottom half moves it after it. Underneath it
+// reuses the same POST /v1/shader/:id/position endpoint as the "move…" select,
+// which stays as an exact-position (and keyboard) fallback.
+let dragId = null;
+let dragTarget = null;
+
+function clearDropHint() {
+  $("sceneBody").querySelectorAll(".drop-before,.drop-after").forEach(function (tr) { tr.classList.remove("drop-before", "drop-after"); });
+  dragTarget = null;
+}
+
+function dragMoveTo(pos) {
+  const moved = dragId;
+  clearDropHint();
+  dragId = null;
+  api("/v1/shader/" + moved + "/position", { method: "POST", body: { position: pos } })
+    .then(loadAll)
+    .then(function () { setStatus("moved shader #" + moved + " to position " + pos, "ok"); })
+    .catch(showStatusErr);
+}
+
+function sceneDragOver(ev) {
+  if (dragId === null) return;
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = "move";
+  const tr = ev.target.closest && ev.target.closest("tr");
+  if (!tr) return;
+  if (tr.dataset.id === String(dragId)) { clearDropHint(); return; }
+  const after = (ev.clientY - tr.getBoundingClientRect().top) > (tr.offsetHeight / 2);
+  dragTarget = { id: Number(tr.dataset.id), after: after };
+  $("sceneBody").querySelectorAll(".drop-before,.drop-after").forEach(function (t) { t.classList.remove("drop-before", "drop-after"); });
+  tr.classList.add(after ? "drop-after" : "drop-before");
+}
+
+function sceneDrop(ev) {
+  ev.preventDefault();
+  if (dragId === null || !dragTarget) { clearDropHint(); dragId = null; return; }
+  const ids = scene.map(function (d) { return d.id; });
+  const noDrag = ids.filter(function (id) { return id !== dragId; });
+  let at = noDrag.indexOf(dragTarget.id);
+  if (dragTarget.after) at += 1;
+  if (at < 1) at = 1;                    // never above the roomtone
+  const maxPos = ids.length - 1;
+  if (at > maxPos) at = maxPos;
+  clearDropHint();
+  if (at !== ids.indexOf(dragId)) dragMoveTo(at);
+  else dragId = null;
+}
+
+(function initSceneDrag() {
+  const tbody = $("sceneBody");
+  tbody.addEventListener("dragover", sceneDragOver);
+  tbody.addEventListener("drop", sceneDrop);
+})();
+
 $("connect").onclick = function () {
   saveLocal();
   loadAll().then(function () { setStatus("connected @" + new Date().toLocaleTimeString(), "ok"); })
     .catch(function (e) { setStatus(e.message, "err"); });
 };
 
+// The editor shows its mode up front: the title and Save/Create button both
+// read as "Create a new shader" (empty) vs "Editing shader #N" (dataset.id).
+// The Discard button lets out of either state, so a shader that is deleted
+// mid-edit (a failed save can no longer succeed) doesn't leave the box stuck.
+function setEditorState(id) {
+  const editing = id !== undefined && id !== null && id !== "";
+  $("editorTitle").textContent = editing ? "Editing shader #" + id : "Create a new shader";
+  $("newShader").textContent = editing ? "Save shader #" + id : "Create shader";
+  $("abortEdit").hidden = !(editing || $("newScript").value.length > 0);
+}
+
+function resetEditor() {
+  delete $("newScript").dataset.id;
+  $("newScript").value = "";
+  setErr("newErr", "");
+  setEditorState(null);
+  $("newScript").focus();
+}
+
+$("abortEdit").onclick = function () {
+  const was = $("newScript").dataset.id;
+  resetEditor();
+  setStatus(was ? ("discarded edit of shader #" + was) : "discarded draft", "ok");
+};
+
+// Keep the title/button honest as the draft is typed or cleared.
+$("newScript").addEventListener("input", function () {
+  setEditorState($("newScript").dataset.id || null);
+});
+
 $("newShader").onclick = function () {
   const script = $("newScript").value;
   const id = $("newScript").dataset.id;
+  const onErr = function (e) { setErr("newErr", e.message); setEditorState(id || null); };
   if (id) {
     api("/v1/shader/" + id, { method: "PUT", body: { script: script } })
-      .then(function () {
-        delete $("newScript").dataset.id;
-        $("newScript").value = "";
-        $("newShader").textContent = "Create shader";
-        return loadAll();
-      })
-      .catch(function(e){ setErr("newErr", e.message); });
+      .then(function () { resetEditor(); setStatus("saved shader #" + id, "ok"); return loadAll(); })
+      .catch(onErr);
   } else {
     const rawPos = $("newPos").value.trim() || "bottom";
     const pos = (rawPos === "top" || rawPos === "bottom") ? rawPos : Number(rawPos);
     api("/v1/scene/shader", { method: "POST", body: { script: script, position: pos } })
-      .then(function () { $("newScript").value = ""; return loadAll(); })
-      .catch(function(e){ setErr("newErr", e.message); });
+      .then(function () { resetEditor(); return loadAll(); })
+      .catch(onErr);
   }
 };
 
