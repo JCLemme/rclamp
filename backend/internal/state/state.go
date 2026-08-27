@@ -59,8 +59,10 @@ type LightState struct {
 }
 
 // State is the full light state flowing through the pipeline. A State that
-// reaches a sink or shader is *complete*: every light, every channel present
-// (defaults filled with 0).
+// reaches a sink or shader is *complete*: every light, every channel present.
+// Completeness is produced by Complete (defaults fill with 0) for a blank
+// seed, or by Merge (untouched channels inherit the previous live state) for
+// every live shader return.
 type State struct {
 	InitialTime int64
 	Lights      []LightState
@@ -95,7 +97,8 @@ func NewBlankState(cfg *Config, initialTime int64, global map[string]uint8, perL
 
 // Complete ensures every state represents every light and every channel that
 // exists in the layout; missing channels (and unknown lights) default to 0.
-// Called on every incoming producer output and every shader return.
+// It is the blank-seed normalizer and fallback for a state with no base
+// (cold start). Live shader returns use Merge, which inherits instead.
 func Complete(s *State, layout *Layout) {
 	byID := make(map[int]int, len(s.Lights))
 	for i, ls := range s.Lights {
@@ -123,6 +126,70 @@ func Complete(s *State, layout *Layout) {
 			ls.Channels[name] = 0
 		}
 		ordered = append(ordered, ls)
+	}
+	s.Lights = ordered
+}
+
+// Merge threads a shader's delta over the base state, producing the complete
+// live state the pipeline passes downstream. Every light and channel in the
+// layout is present in the result: a channel explicitly returned by the
+// shader wins; a channel the shader did not touch inherits base's value (so a
+// shader that only touches one light leaves the rest of the room exactly as
+// it found it - "omitted" means "unchanged", never "off"); missing base
+// channels default to 0.
+//
+// The result aliases base's channel maps for the lights the shader leaves
+// untouched, so base must be immutable once published (the pipeline's
+// invariant). Lights the shader touched get a fresh map. s.Lights is replaced
+// in layout order. InitialTime is left untouched: the caller keeps the
+// shader's (the returned delta's) timestamp.
+func Merge(s *State, base *State, layout *Layout) {
+	byID := make(map[int]int, len(s.Lights))
+	for i, ls := range s.Lights {
+		byID[ls.ID] = i
+	}
+	baseMap := make(map[int]map[string]uint8, len(layout.IDOrder))
+	if base != nil {
+		for _, ls := range base.Lights {
+			baseMap[ls.ID] = ls.Channels
+		}
+	}
+	ordered := make([]LightState, 0, len(layout.IDOrder))
+	for _, id := range layout.IDOrder {
+		cs, ok := layout.Lights[id]
+		if !ok {
+			continue
+		}
+		prev := baseMap[id]
+		if i, ok := byID[id]; ok {
+			// Touched: fresh map, delta over base over zero.
+			over := s.Lights[i].Channels
+			ch := make(map[string]uint8, len(cs.Names))
+			for _, name := range cs.Names {
+				if v, ok := over[name]; ok {
+					ch[name] = v
+				} else if prev != nil {
+					if v, ok := prev[name]; ok {
+						ch[name] = v
+					} else {
+						ch[name] = 0
+					}
+				} else {
+					ch[name] = 0
+				}
+			}
+			ordered = append(ordered, LightState{ID: id, Channels: ch})
+		} else if prev != nil {
+			// Untouched: share the frozen base map.
+			ordered = append(ordered, LightState{ID: id, Channels: prev})
+		} else {
+			// Nowhere in base: default to zero.
+			ch := make(map[string]uint8, len(cs.Names))
+			for _, name := range cs.Names {
+				ch[name] = 0
+			}
+			ordered = append(ordered, LightState{ID: id, Channels: ch})
+		}
 	}
 	s.Lights = ordered
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -101,6 +102,113 @@ func TestCompleteFillsDefaults(t *testing.T) {
 	}
 	if st.Lights[2].Channels["brightness"] != 0 {
 		t.Fatalf("par brightness=%d want 0", st.Lights[2].Channels["brightness"])
+	}
+}
+func TestMergePersistsUntouched(t *testing.T) {
+	layout := LayoutFromConfig(testConfig(t))
+	base := &State{
+		Lights: []LightState{
+			{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100, "blue": 50, "cold": 25, "warm": 12}},
+			{ID: 2, Channels: map[string]uint8{"red": 201, "green": 101, "blue": 51, "cold": 26, "warm": 13}},
+			{ID: 33, Channels: map[string]uint8{"brightness": 88}},
+		},
+	}
+	// Delta touches only light 1's red channel.
+	st2 := &State{InitialTime: 9, Lights: []LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 7}},
+	}}
+	Merge(st2, base, layout)
+	if st2.InitialTime != 9 {
+		t.Fatalf("initial_time lost: want 9, got %d", st2.InitialTime)
+	}
+	if len(st2.Lights) != 3 {
+		t.Fatalf("want 3 lights, got %d", len(st2.Lights))
+	}
+	l1 := st2.Lights[0]
+	if l1.ID != 1 {
+		t.Fatalf("light order broke: want id 1, got %d", l1.ID)
+	}
+	if l1.Channels["red"] != 7 {
+		t.Fatalf("light1 red = %d (delta must win)", l1.Channels["red"])
+	}
+	if l1.Channels["green"] != 100 || l1.Channels["blue"] != 50 || l1.Channels["cold"] != 25 || l1.Channels["warm"] != 12 {
+		t.Fatalf("light1 untouched channels lost: %v", l1.Channels)
+	}
+	// Untouched lights inherit wholesale.
+	if st2.Lights[1].Channels["red"] != 201 || st2.Lights[1].Channels["warm"] != 13 {
+		t.Fatalf("light2 not inherited: %v", st2.Lights[1].Channels)
+	}
+	if st2.Lights[2].Channels["brightness"] != 88 {
+		t.Fatalf("par not inherited: %v", st2.Lights[2].Channels)
+	}
+}
+
+func TestMergeDeltaOverridesBase(t *testing.T) {
+	layout := LayoutFromConfig(testConfig(t))
+	base := &State{Lights: []LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100}},
+		{ID: 2, Channels: map[string]uint8{"red": 201}},
+		{ID: 33, Channels: map[string]uint8{"brightness": 88}},
+	}}
+	st := &State{Lights: []LightState{{ID: 1, Channels: map[string]uint8{"red": 0}}}}
+	Merge(st, base, layout)
+	if st.Lights[0].Channels["red"] != 0 {
+		t.Fatalf("explicit off did not override: %v", st.Lights[0].Channels)
+	}
+	if st.Lights[0].Channels["green"] != 100 {
+		t.Fatalf("untouched green should persist: %v", st.Lights[0].Channels)
+	}
+}
+
+func TestMergeNilBaseDefaultsZero(t *testing.T) {
+	layout := LayoutFromConfig(testConfig(t))
+	st := &State{Lights: []LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 7}},
+		{ID: 99, Channels: map[string]uint8{"red": 1}}, // unknown, dropped
+	}}
+	Merge(st, nil, layout)
+	if len(st.Lights) != 3 {
+		t.Fatalf("want 3 lights, got %d", len(st.Lights))
+	}
+	if st.Lights[0].Channels["red"] != 7 {
+		t.Fatalf("explicit red lost: %v", st.Lights[0].Channels)
+	}
+	if st.Lights[0].Channels["green"] != 0 || st.Lights[0].Channels["blue"] != 0 {
+		t.Fatalf("untouched channels with nil base should zero: %v", st.Lights[0].Channels)
+	}
+	if st.Lights[1].Channels["red"] != 0 {
+		t.Fatalf("light2 (untouched, nil base) should zero: %v", st.Lights[1].Channels)
+	}
+	if st.Lights[2].Channels["brightness"] != 0 {
+		t.Fatalf("par should zero: %v", st.Lights[2].Channels)
+	}
+}
+
+func TestMergeSharesUntouchedBaseMaps(t *testing.T) {
+	layout := LayoutFromConfig(testConfig(t))
+	base := &State{Lights: []LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100, "blue": 51}},
+		{ID: 2, Channels: map[string]uint8{"red": 201, "green": 101, "blue": 52}},
+		{ID: 33, Channels: map[string]uint8{"brightness": 88}},
+	}}
+	st := &State{Lights: []LightState{{ID: 1, Channels: map[string]uint8{"red": 7}}}}
+	// Snapshot map headers to compare identity after merge.
+	baseL2 := base.Lights[1].Channels
+	baseL33 := base.Lights[2].Channels
+	baseL1 := base.Lights[0].Channels
+	Merge(st, base, layout)
+	if !reflect.DeepEqual(st.Lights[0].Channels, map[string]uint8{"red": 7, "green": 100, "blue": 51, "cold": 0, "warm": 0}) {
+		t.Fatalf("touched light1 merged: %v", st.Lights[0].Channels)
+	}
+	// Untouched lights must alias the base maps (share, not copy).
+	if reflect.ValueOf(st.Lights[1].Channels).Pointer() != reflect.ValueOf(baseL2).Pointer() {
+		t.Fatal("light 2 map not shared with base")
+	}
+	if reflect.ValueOf(st.Lights[2].Channels).Pointer() != reflect.ValueOf(baseL33).Pointer() {
+		t.Fatal("par map not shared with base")
+	}
+	if reflect.ValueOf(st.Lights[0].Channels).Pointer() == reflect.ValueOf(baseL1).Pointer() {
+		t.Fatal("touched light 1 must not share base map")
 	}
 }
 

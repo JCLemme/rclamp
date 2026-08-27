@@ -255,7 +255,17 @@ func (m *Manager) handleStateResp(n *node, payload []byte) {
 		m.Logger.Warn("unpack state", "shader", n.id, "err", err)
 		return
 	}
-	state.Complete(st, m.layout)
+	// Thread the shader's delta over its live input, so channels it did not
+	// touch persist (a poorly written shader cannot black out lights it does
+	// not know about, and room-bound shaders leave other rooms alone). Base
+	// defaults to nil on a cold-start miss, and Merge falls back to 0s.
+	var prev *state.State
+	if in := n.in.Load(); in != nil {
+		if p, _ := in.Get(); p != nil {
+			prev = p
+		}
+	}
+	state.Merge(st, prev, m.layout)
 	n.out.Load().Set(st)
 	n.setState(StateRunning)
 }
