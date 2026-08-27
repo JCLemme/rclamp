@@ -110,12 +110,15 @@ reference it instead of restating.
 
 ### Medium
 
-- [ ] 🔁 **18 — `muted` nodes stop receiving upstream input, diverging §8.1 — circle back** (`internal/scene/worker.go:pushState`)
+- [x] 🔁 **18 — `muted` nodes stop receiving upstream input, diverging §8.1 — circle back** (`internal/scene/worker.go:pushState`)
   `pushState` returns early `if n.muted.Load()`, so a muted sandbox's inbox is never fed
   and `update()` runs on frozen input (only `current_time` advances). §8.1/§8.2 say mute is
   a *mailbox pipeline bypass* while "the node keeps executing". Low functional impact, but
   the state a muted shader would emit isn't representative. Bridge without starving the
   sandbox if preserved-held-state matters.
+  **CLOSED (sixth-pass audit 2026-08-27):** `pushState` no longer early-returns on mute —
+  a muted sandbox still receives fresh input and keeps executing (§8.1); the discard
+  side is pinned by `TestMutedNodeOutputIsDiscarded`.
 
 ### Low / minor
 
@@ -140,9 +143,13 @@ reference it instead of restating.
   `OnThreshold = 128` is defined/tested but `encodeRelay` forwards raw per-channel bytes
   without applying the `brightness >= 128 → on` logic §4.1/§9 delegate to the transmitter.
   Cosmetic — real encoding is a stub by design.
-- [ ] **24 — Operational hygiene: leftover root tokens** (`service_tokens.json`)
+- [x] **24 — Operational hygiene: leftover root tokens** (`service_tokens.json`)
   Root registry holds dev remnants (`sighup`, `sighup2`) while `deploy/` has the real ones
   (`site`, `demo`). Confirm the root ones are committed intentionally.
+  **CLOSED (sixth-pass audit 2026-08-27):** `backend/config/dev/service_tokens.json` is
+  gitignored (.gitignore:55, `git check-ignore` confirms) — the `sighup`/`sighup2`
+  remnants are never committed; only lights.json/prelude.js/radios.json are tracked.
+  Dev-only file; no production exposure.
 - [ ] **25 — Duplicated doc comment on `MoveShader`** (`internal/scene/manager.go`)
 ## Third review pass (2026-08-26, current session)
 
@@ -213,7 +220,7 @@ doc comment), plus the third-pass items #26, #27, #17b, #16b.
   lie. §8.1/§8.2 require the error state to persist (a running tick loop ≠ healthy).
   Guard the `setState(StateRunning)` in the STATUS branch (e.g. only when
   `getState() != StateError`).
-- [ ] **30 — Terminated `update()` does not restart the shader process (§5.4)** (`internal/sandbox/runtime.go`
+- [x] **30 — Terminated `update()` does not restart the shader process (§5.4)** (`internal/sandbox/runtime.go`
   `tick`/`updateFailure`/`resolve`, `scene/manager.handleError`) When the 100 ms watchdog
   fires `iso.TerminateExecution()`, the code emits `TypeError` → LKG rollback or
   `StateError`, and reuses the same process/isolate with `failed=true`. §5.4 mandates
@@ -221,6 +228,11 @@ doc comment), plus the third-pass items #26, #27, #17b, #16b.
   (`runDueTimers`) also keeps calling into the possibly-poisoned isolate at 100 Hz (return
   values ignored). Confirm whether `TerminateExecution` poisons the surrounding isolate;
   if so this should hit the crash/respawn path rather than SETSCRIPT-ing back in-place.
+  **CLOSED (sixth-pass audit 2026-08-27):** `runtime.go` now owns a `terminated` channel;
+  `updateFailure` closes it on `ExecutionTerminated` (or hard heap cap), `Run` selects on it
+  and returns, so the sandbox process exits and the worker's `onSandboxExit` respawns a
+  fresh process — §5.4 satisfied via the crash/respawn path (code comment references
+  clean#30).
 
 ### Medium / Low
 
@@ -255,3 +267,58 @@ tracked. Items #1 (modified_by/modified_at → #11), #3 (LKG timing → #20), #4
   `io.LimitReader(r.Body, 256<<10)` then `Decode` succeeds on exactly 256 KiB of a larger
   body — an oversized script is silently cut (likely yielding a compile error) instead of
   a clean `413`/`400`. §10.1 caps bodies at 256 KiB; enforce the cap as a rejection.
+
+## Sixth review pass (2026-08-27, current session: testing/soak hardening)
+
+Audit of every previously-open item against the current tree after the soak
+session (real-process worker tests, chaos soak, sink stress, fuzz targets).
+Items closed by this audit had already been fixed in code (some in last
+night's work and never checked off):
+
+- **#18** — closed: muted sandboxes receive fresh input again (§8.1).
+- **#30** — closed: a watchdog-terminated update exits the sandbox and the
+  worker respawns a fresh process.
+- **#24** — closed: the dev token file is gitignored, never committed.
+
+Still open, unchanged (the testing session touched only tests, the Makefile,
+and `manager.go`'s `Run`): #3 (RC wire-up), #16 (cpu_pct), #16b (last_tick_ms
+average), #17b (lights shape), #20 (LKG timing), #23 (relay threshold), #33
+(position coercion).
+
+Coverage note: the "Not covered" paragraph above is now stale — the worker
+subprocess spawn/heartbeat/respawn loop is covered by `worker_real_test.go`,
+the websocket JSON broadcast path by `websocket_stress_test.go`, and the
+sandbox watchdog/terminate path by the chaos soak.
+
+New from this session:
+
+### High
+
+- [x] **36 — Manager shutdown deadlock: `Run` held `m.mu` across `wg.Wait()`**
+  (`internal/scene/manager.go:Run`) `Run` did `m.mu.Lock(); m.wg.Wait();
+  m.mu.Unlock()`. A worker mid-respawn (`onSandboxExit` or
+  `drainCmds→spawnSendScript`) needs `m.mu` to finish before it can reach its
+  select and process `cmdStop`, so holding the lock across `wg.Wait()`
+  deadlocked shutdown whenever a sandbox exited concurrently with a stop.
+  Reproduced reliably by the 90s chaos soak (goroutines: Run blocked in
+  `wg.Wait` holding `m.mu`; a worker run loop and a `waitDone` both blocking
+  on `m.mu`). Fixed by dropping the redundant lock around `wg.Wait()` —
+  `shutdown()` already locks. Verified: 3× 90s soaks pass where it previously
+  hung; `make race` green.
+
+### Medium
+
+- [ ] **35 — Sandbox respawn storm: no backoff on exit** (`internal/scene/worker.go`,
+  `onSandboxExit` path) `onSandboxExit` unconditionally sends `cmdRestart` and
+  the heartbeat-timeout path respawns immediately too. A sandbox that cannot
+  start — watchdog-terminated poison script with `lkg=""`, or startup slowed
+  past the 2s `sandboxWriteTimeout` (amplified under `-race`) — spins the
+  worker generation into the hundreds (observed 431–737 in soaks), forking one
+  62 MB V8 process per cycle, never heartbeating, and on a loaded box
+  exhausting /tmp and masking the real failure. Consider backoff / a
+  respawn-rate cap per node; at minimum surface "repeatedly failing to start"
+  in health instead of silently cycling. Soak evidence: the storm detector
+  (gen delta > 8 per check window with no heartbeat) fired on non-poison
+  nodes; strict convergence honestly fails while a node keeps spinning.
+  Amplified by `-race` (isolate startup can exceed the write timeout), which
+  is noted in the Makefile soak-race target.

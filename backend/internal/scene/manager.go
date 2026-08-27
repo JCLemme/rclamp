@@ -126,9 +126,12 @@ func (m *Manager) Run(ctx context.Context) {
 	m.mu.Unlock()
 	<-ctx.Done()
 	m.shutdown()
-	m.mu.Lock()
+	// Wait for every worker to stop WITHOUT holding m.mu. A worker mid-respawn
+	// (onSandboxExit, or drainCmds->spawnSendScript) needs m.mu to finish
+	// before it can reach its select and process the cmdStop; holding the lock
+	// here deadlocks shutdown whenever a sandbox exits concurrently with a
+	// stop (the chaos-soak teardown deadlock).
 	m.wg.Wait()
-	m.mu.Unlock()
 	m.sinkCancel()
 	m.cancel()
 }
