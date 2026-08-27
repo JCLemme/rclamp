@@ -1,0 +1,52 @@
+# arclamp.service -- systemd unit for the arclamp lighting orchestrator.
+# Installed by scripts/setup-pi.sh on the Raspberry Pi. Values below match the
+# defaults in scripts/env.sh (/opt/arclamp, service user "arclamp", dialout group).
+
+[Unit]
+Description=Arclamp lighting orchestrator
+# Serial radio + network must be up before we start.
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# Dedicated unprivileged account; dialout owns /dev/ttyACM* on RPi OS (the radio
+# base's USB serial device the broadcast driver opens).
+User=arclamp
+Group=dialout
+
+# The binary resolves audit.log (and other runtime paths) relative to its working
+# directory, so run it in a dedicated run dir under the install root.
+WorkingDirectory=/opt/arclamp/run
+
+# All inputs are read-only config under /opt/arclamp/etc; none are written by us.
+ExecStart=/opt/arclamp/bin/arclamp \
+  --config /opt/arclamp/etc/lights.json \
+  --tokens /opt/arclamp/etc/service_tokens.json \
+  --prelude /opt/arclamp/etc/prelude.js \
+  --sandbox /opt/arclamp/bin/sandbox \
+  --radios /opt/arclamp/etc/radios.json \
+  --addr 0.0.0.0:8080
+
+# arclamp reacts to SIGHUP by reloading service tokens + prelude (and restarting
+# sandboxes), without a full restart -> `systemctl reload arclamp`.
+ExecReload=/bin/kill -HUP $MAINPID
+
+Restart=on-failure
+RestartSec=3
+# Give the HTTP server a moment to drain on shutdown.
+TimeoutStopSec=8
+
+# --- hardening ------------------------------------------------------------------
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+# The unit only needs /opt/arclamp/run writable (audit.log); grant exactly that.
+ReadWritePaths=/opt/arclamp/run
+PrivateTmp=true
+# No CAP_NET_BIND_SERVICE needed (port 8080 > 1024); drop all capabilities.
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
