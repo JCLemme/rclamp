@@ -420,10 +420,10 @@ func (r *Runner) tick(now time.Time) {
 		r.updateFailure(fmt.Errorf("update returned non-state: %w", err))
 		return
 	}
+	// update() no longer emits initial_time: the sandbox stamps the output
+	// with the input's timestamp, so shaders cannot corrupt it and it survives
+	// the pipeline by construction (§7.4).
 	st := &state.State{InitialTime: initMS}
-	if out.InitialTime != 0 {
-		st.InitialTime = out.InitialTime
-	}
 	for _, l := range out.Lights {
 		ls := state.LightState{ID: l.ID, Channels: map[string]uint8{}}
 		for name, v := range l.Channels {
@@ -440,8 +440,7 @@ func (r *Runner) tick(now time.Time) {
 }
 
 type updateResult struct {
-	InitialTime int64         `json:"initial_time"`
-	Lights      []updateLight `json:"lights"`
+	Lights []updateLight `json:"lights"`
 }
 type updateLight struct {
 	ID       int            `json:"id"`

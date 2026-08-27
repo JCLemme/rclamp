@@ -343,7 +343,7 @@ const DEMOS = [
   for (var id = 1; id <= 56; id++) {
     lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:out, warm:Math.round(out*0.75) } });
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "rainbow sweep (all RGB)", script: `function update(prev, curr, init){
   var p = (curr % 4000) / 4000;
@@ -352,7 +352,7 @@ const DEMOS = [
   for (var id = 1; id <= 56; id++) {
     lights.push({ id: id, channels: { red:c(0), green:c(0.33), blue:c(0.66), cold:0, warm:0 } });
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "par pulse (all 8)", script: `function update(prev, curr, init){
   var b = Math.round(255 * (0.5 + 0.5*Math.sin(curr/300)));
@@ -360,7 +360,7 @@ const DEMOS = [
   for (var id = 57; id <= 64; id++) {
     lights.push({ id: id, channels: { brightness: b } });
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "candle flicker (all)", script: `function update(prev, curr, init){
   var c = Math.min(255, Math.round(210 + 40*Math.sin(curr/13) + 30*Math.sin(curr/57)));
@@ -368,7 +368,7 @@ const DEMOS = [
   for (var id = 1; id <= 56; id++) {
     lights.push({ id: id, channels: { red:Math.round(c*0.9), green:Math.round(c*0.6), blue:Math.round(c*0.2), cold:c, warm:255 } });
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "strobe (all on/off)", script: `function update(prev, curr, init){
   var on = Math.floor(curr/90) % 2 === 0;
@@ -379,7 +379,7 @@ const DEMOS = [
   for (var id = 57; id <= 64; id++) {
     lights.push({ id: id, channels: { brightness: on?255:0 } });
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "chase loop (one at a time)", script: `function update(prev, curr, init){
   var step = Math.floor(curr/250) % 64;
@@ -392,7 +392,7 @@ const DEMOS = [
       lights.push({ id: id, channels: { brightness: on?255:0 } });
     }
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "full-grid wave (all 64)", script: `function update(prev, curr, init){
   var lights = [];
@@ -406,14 +406,14 @@ const DEMOS = [
       lights.push({ id: id, channels: { brightness: on } });
     }
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
   { name: "all off (reset)", script: `function update(prev, curr, init){
   var lights = [];
   for (var id = 1; id <= 64; id++) {
     lights.push({ id: id, channels: (id <= 56) ? { red:0,green:0,blue:0,cold:0,warm:0 } : { brightness: 0 } });
   }
-  return { initial_time: init, lights: lights };
+  return { lights: lights };
 }` },
 ];
 

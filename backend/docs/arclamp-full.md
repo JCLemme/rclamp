@@ -319,7 +319,7 @@ every 10ms:
     current_time = nowMs()
     initial_time = <from last in-state, else current_time>
     out = update(prevState, current_time, initial_time)      // synchronous
-    write frame(out) to stdout
+    write frame(out) to stdout   // out = { lights: [...] } only
 ```
 
 Sandboxes **self-clock** against the wall clock, not the orchestrator's ticks. They drift
@@ -330,10 +330,11 @@ drops the freshly arrived ones by only ever reading the *latest* in its stdin bu
 (discarding older).
 
 **`initial_time` authority:** the argument passed to `update()` is always taken from the
-incoming state's own `initial_time` (first tick of a scene/script: `current_time`). The
-state object additionally embeds `initial_time` as data — that copy is what the shader
-re-emits so the timestamp survives the pipeline — and by construction it always equals the
-argument, so the two cannot disagree. Shaders should treat the argument as authoritative.
+incoming state's own `initial_time` (first tick of a scene/script: `current_time`).
+Shaders cannot set it, and do not emit it in the returned object — the sandbox always
+stamps the output with the input's `initial_time`, so the timestamp survives the pipeline purely by construction. A shader returns only
+`{ lights: [...] }`; `initial_time` it embeds is ignored. Treat the argument as
+authoritative and read-only.
 
 Each sandbox additionally emits a **STATUS heartbeat** every ~1 s (uptime, last-tick
 latency in ms). The orchestrator declares a sandbox dead after 3 consecutive missed

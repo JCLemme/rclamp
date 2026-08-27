@@ -96,7 +96,7 @@ func TestSandboxEndToEnd(t *testing.T) {
 let t = 0;
 function update(prev, current_time, initial_time) {
   t = t + 1;
-  return { initial_time: initial_time, lights: [{ id: 1, channels: { red: t % 256 } }] };
+  return { lights: [{ id: 1, channels: { red: t % 256 } }] };
 }
 `
 	setScriptFrame(t, inW, 0, script)
@@ -162,7 +162,7 @@ func TestSandboxClampsOutOfRange(t *testing.T) {
 
 	script := testPrelude + `
 function update(prev, current_time, initial_time) {
-  return { initial_time: initial_time, lights: [{ id: 1, channels: { red: 500 } }] };
+  return { lights: [{ id: 1, channels: { red: 500 } }] };
 }
 `
 	setScriptFrame(t, inW, 0, script)
