@@ -3,12 +3,15 @@ package scene
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -166,6 +169,37 @@ func goroutinesSettled(t *testing.T, base, slack int) (int, bool) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	return runtime.NumGoroutine(), false
+}
+
+// sandboxRSS returns the resident set size in bytes of a node's live sandbox
+// process, or 0 when none exists. This tracks memory that lives *inside* the
+// sandbox subprocess (Go + V8 heaps), which no goroutine or PID assertion can
+// see. /proc is Linux-specific; any read failure reads as 0 and callers skip
+// the sample.
+func sandboxRSS(m *Manager, id int64) uint64 {
+	pid := sandboxPID(m, id)
+	if pid <= 0 {
+		return 0
+	}
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(line, "VmRSS:") {
+			continue
+		}
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			return 0
+		}
+		kb, err := strconv.ParseInt(f[1], 10, 64)
+		if err != nil || kb <= 0 {
+			return 0
+		}
+		return uint64(kb) << 10
+	}
+	return 0
 }
 
 // TestWorkerRealLiveness boots one real shader through the whole pipeline:

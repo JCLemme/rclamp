@@ -23,11 +23,20 @@ import (
 // minted by AddShader has lkg="", so an execution-terminated script has
 // nothing to roll back to and cycles restarting until re-scripted. A
 // recovery phase re-scripts them to a good one and asserts full strict
-// convergence, proving the worker machinery heals the node. Leaks, wedged
-// workers that never heartbeated or respawned, and unbounded respawn storms
+// convergence, proving the worker machinery heals the node. Leaks — wedged
+// workers that never heartbeated or respawned, unbounded respawn storms,
+// and sandbox RSS creep past rssBudget —
 // fail the run.
 
 const chaosEnv = "ARCLAMP_SOAK"
+
+// rssBudget bounds how much a single long-lived sandbox process may grow from
+// its low RSS watermark over the soak. Legitimate V8 heap-ratchet and GC noise
+// absorb it; a runtime leak (state retained across the update loop inside the
+// sandbox's Go/V8 heap) raises the floor continuously and blows past it. The
+// shaders under churn are exec'd payloads, not this test's subject — the
+// memory measured is the sandbox runtime's own.
+const rssBudget = 256 << 20
 
 func chaosDuration(t *testing.T) time.Duration {
 	t.Helper()
@@ -89,8 +98,17 @@ type chaos struct {
 	marked       map[int64]bool
 	lastGen      map[int64]int64
 	restartSince map[int64]time.Time
-	ops          atomic.Int64
-	roomSeq      uint64
+	// RSS watermarks, tracked per sandbox generation: every heartbeat tick
+	// samples each live node's sandbox RSS into low/high marks. rssGen pins
+	// the generation the current marks belong to; a respawn (gen bump) is a
+	// fresh process, so the marks restart there. Deletion churn kills most of
+	// the seeding cohort by the end, so every node ever seen is tracked, not
+	// just the original ones.
+	rssLow  map[int64]uint64
+	rssHigh map[int64]uint64
+	rssGen  map[int64]int64
+	ops     atomic.Int64
+	roomSeq uint64
 }
 
 func (c *chaos) liveIDs() []int64 {
@@ -122,6 +140,33 @@ func (c *chaos) newShader(script string, poisonous bool) {
 		c.poison[id] = true
 	}
 	c.ops.Add(1)
+}
+
+// sampleRSS records each live node's sandbox RSS low/high watermarks, keyed
+// by generation. A generation change means the process was replaced (crash
+// respawn, heartbeat-timeout restart, stop): a fresh memory baseline, so the
+// marks restart there. Zero RSS reads (process mid-spawn, or /proc
+// unavailable) are skipped.
+func (c *chaos) sampleRSS() {
+	for _, id := range c.liveIDs() {
+		gen := sandboxGen(c.m, id)
+		rss := sandboxRSS(c.m, id)
+		if gen <= 0 || rss == 0 {
+			continue
+		}
+		if c.rssGen[id] != gen {
+			c.rssGen[id] = gen
+			c.rssLow[id] = rss
+			c.rssHigh[id] = rss
+			continue
+		}
+		if rss < c.rssLow[id] {
+			c.rssLow[id] = rss
+		}
+		if rss > c.rssHigh[id] {
+			c.rssHigh[id] = rss
+		}
+	}
 }
 
 // health checks the whole scene under the given ruleset.
@@ -244,6 +289,9 @@ func runChaos(t *testing.T, d time.Duration) {
 		marked:       map[int64]bool{},
 		lastGen:      map[int64]int64{},
 		restartSince: map[int64]time.Time{},
+		rssLow:       map[int64]uint64{},
+		rssHigh:      map[int64]uint64{},
+		rssGen:       map[int64]int64{},
 	}
 	c.t = t
 	c.m = m
@@ -255,6 +303,7 @@ func runChaos(t *testing.T, d time.Duration) {
 	}
 	c.newShader(timerShader, false)
 	c.reconverge(8*time.Second, true, "seeding")
+	c.sampleRSS()
 
 	heartbeat := time.NewTicker(2 * time.Second)
 	defer heartbeat.Stop()
@@ -266,6 +315,7 @@ func runChaos(t *testing.T, d time.Duration) {
 			if err := c.health(false); err != nil {
 				t.Fatalf("mid-soak divergence: %v", err)
 			}
+			c.sampleRSS()
 		default:
 		}
 
@@ -328,6 +378,30 @@ func runChaos(t *testing.T, d time.Duration) {
 		}
 	}
 	c.reconverge(45*time.Second, true, "recovery")
+
+	// Memory: a tracked sandbox process must not creep from its low RSS
+	// watermark past the budget. Compare the high watermark plus one fresh
+	// read so the 45s recovery window is included; entries whose process was
+	// replaced after the last sample exit via the gen filter.
+	var worst uint64
+	for id, lo := range c.rssLow {
+		if sandboxGen(c.m, id) != c.rssGen[id] {
+			continue
+		}
+		hi := c.rssHigh[id]
+		if cur := sandboxRSS(c.m, id); cur > hi {
+			hi = cur
+		}
+		if hi-lo > rssBudget {
+			t.Fatalf("sandbox %d RSS creep: %d -> %d bytes over budget %d", id, lo, hi, rssBudget)
+		}
+		if hi-lo > worst {
+			worst = hi - lo
+		}
+	}
+	if len(c.rssLow) > 0 {
+		t.Logf("worst sandbox RSS growth over soak: %d bytes", worst)
+	}
 
 	// Goroutine drift before teardown: ~3 per live worker.
 	live := len(c.liveIDs())
