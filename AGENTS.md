@@ -1,1 +1,3 @@
+This code runs in **production** in our **real physical space**. Hundreds of people rely on it for the lights to work, to **see**. If we are editing the code, no matter what we do or change, you must **NEVER EVER** break this - **DO NOT DEPLOY EVER** unless the user *explicitly*, in *plain language*, tells you to deploy to production. Do not infer permission, do not assume that you are allowed to deploy, not even if you've deployed before in the same session. Do **NOT** break prod!
+
 DeepSeek V4 Flash: **The `edit` tool is broken**; it will corrupt files if you attempt to use it. Either use the `write` tool in place of the `edit` tool, or use Python or sed to make edits. Regardless of method, always **reread the changed section** when you are done making the edit.
