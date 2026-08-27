@@ -35,6 +35,11 @@
   .chg { color: #ffd166; font-weight: 700; }
   .muted { color: #ffd166; }
   .light { display: inline-block; border: 1px solid #262b35; border-radius: 6px; padding: 8px; margin: 0 8px 8px 0; }
+  details.fold summary { cursor: pointer; list-style: none; }
+  details.fold summary::-webkit-details-marker { display: none; }
+  details.fold summary h2 { display: inline; }
+  details.fold summary::before { content: "\25b8  "; color: #8893a3; }
+  details.fold[open] summary::before { content: "\25be  "; }
   .preview { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px 0; }
   .lamp { position: relative; width: 30px; text-align: center; cursor: default; }
   .lamp .swatch { width: 26px; height: 26px; border-radius: 50%; border: 1px solid #2c313b; transition: background-color .08s linear; box-shadow: 0 0 6px rgba(0,0,0,.5); }
@@ -97,8 +102,10 @@
 </section>
 
 <section>
-  <h2>Lights (from /v1/lights)</h2>
-  <div id="lights"></div>
+  <details id="lightsBox" class="fold">
+    <summary><h2>Lights (from /v1/lights)</h2></summary>
+    <div id="lights"></div>
+  </details>
 </section>
 
 <section>
@@ -200,7 +207,7 @@ function buildPreview() {
       '<div class="lbl">' + id + '</div>' +
       '<div class="tip"><b>Light #' + id + ' (' + esc(l.type) + ')</b><br/>' +
       l.channels.map(function (c) {
-        return esc(c.name) + ': <span class="tv" data-id="' + id + '" data-ch="' + esc(c.name) + '"></span>';
+        return esc(c.name) + (c.depth ? ':' + c.depth : '') + ': <span class="tv" data-id="' + id + '" data-ch="' + esc(c.name) + '"></span>';
       }).join('<br/>') +
       '</div>';
     pv.appendChild(card);
@@ -441,19 +448,67 @@ const DEMOS = [
 })();
 
 // --- stream ---
+// Frames arrive at the server's broadcast rate, which can be far faster than
+// the display. Each websocket message used to rebuild the whole table; when
+// the page couldn't keep up the browser queued incoming frames and memory
+// grew without bound. Now we coalesce to the latest frame, render at most once
+// per display frame, and touch only the cells that actually changed.
+let pendingFrame = null;   // latest decoded frame awaiting render
+let renderTick = false;    // a rAF render is already scheduled
+const streamCells = {};    // cached value <td> per "id:channel"
+
+function queueFrame(fn) {
+  pendingFrame = fn;              // latest wins: stale frames are dropped
+  if (renderTick) return;         // one render per display frame
+  renderTick = true;
+  requestAnimationFrame(function () {
+    renderTick = false;
+    const f = pendingFrame;
+    pendingFrame = null;
+    if (f) f();
+  });
+}
+
+function flashCell(cell, v, changed) {
+  if (cell._t) { clearTimeout(cell._t); cell._t = null; }
+  cell.textContent = v;
+  if (changed) {
+    cell.className = "chg";
+    cell._t = setTimeout(function () { cell.className = ""; cell._t = null; }, 300);
+  } else {
+    cell.className = "";
+  }
+}
+
+function ensureStreamBody() {
+  const tbl = $("streamTbl");
+  let body = tbl.querySelector("tbody");
+  if (!body) {
+    tbl.innerHTML = "<table><thead><tr><th>id</th><th>channel</th><th>value</th></tr></thead><tbody></tbody></table>";
+    body = tbl.querySelector("tbody");
+  }
+  return body;
+}
+
+function clearStream() {
+  pendingFrame = null;
+  $("streamTbl").innerHTML = "";
+  for (const k in streamCells) delete streamCells[k];
+}
+
 $("streamBtn").onclick = function () {
   if (ws) {
     ws.close(); ws = null;
     $("streamBtn").textContent = "Start stream";
     $("streamState").textContent = "stopped";
-    renderStream(null);
+    clearStream();
     return;
   }
   const base = $("srv").value.replace(/^http/, "ws").replace(/\/+$/, "");
   const q = "?access_token=" + encodeURIComponent($("tok").value) + ($("fulljson").checked ? "&full=json" : "");
   ws = new WebSocket(base + "/v1/scene/ws" + q);
   ws.binaryType = "arraybuffer";
-  $("streamTbl").innerHTML = "<table><thead><tr><th>id</th><th>channel</th><th>value</th></tr></thead><tbody></tbody></table>";
+  clearStream();
   ws.onopen = function () { $("streamBtn").textContent = "Stop stream"; $("streamState").textContent = "streaming"; };
   ws.onclose = function () {
     $("streamBtn").textContent = "Start stream";
@@ -463,14 +518,15 @@ $("streamBtn").onclick = function () {
   ws.onerror = function () { $("streamState").textContent = "stream errored (server down?)"; };
   ws.onmessage = function (ev) {
     if (typeof ev.data === "string") {
-      try { renderJSON(JSON.parse(ev.data)); } catch (e) {}
+      let obj;
+      try { obj = JSON.parse(ev.data); } catch (e) { return; }
+      queueFrame(function () { renderStream((obj && obj.lights) || [], obj && obj.initial_time); });
     } else {
-      renderBinary(new DataView(ev.data));
+      const dv = new DataView(ev.data);
+      queueFrame(function () { renderBinary(dv); });
     }
   };
 };
-
-function renderJSON(obj) { renderStream((obj && obj.lights) || [], obj && obj.initial_time); }
 
 function decodeBinary(dv) {
   // §7.3: initial_time i64 LE, light_count u16 LE, format_rev u16 LE,
@@ -501,22 +557,27 @@ function renderBinary(buf) {
 const prevVals = {};
 function renderStream(lights, initT) {
   renderPreview(lights);
-  const tbl = $("streamTbl");
-  if (!lights) { tbl.innerHTML = ""; return; }
-  let body = tbl.querySelector("tbody");
-  if (!body) {
-    tbl.innerHTML = "<table><thead><tr><th>id</th><th>channel</th><th>value</th></tr></thead><tbody></tbody></table>";
-    body = tbl.querySelector("tbody");
-  }
-  body.innerHTML = "";
+  if (!lights) return;
+  const body = ensureStreamBody();
   lights.forEach(function (l) {
     Object.keys(l.channels).sort().forEach(function (c) {
+      const key = l.id + ":" + c;
       const v = l.channels[c];
-      const prev = prevVals[l.id + ":" + c];
-      const tr = document.createElement("tr");
-      tr.innerHTML = "<td>" + l.id + "</td><td>" + esc(c) + "</td><td class='" + (prev !== undefined && prev !== v ? "chg" : "") + "'>" + v + "</td>";
-      body.appendChild(tr);
-      prevVals[l.id + ":" + c] = v;
+      const prev = prevVals[key];
+      const changed = prev !== v;
+      let cell = streamCells[key];
+      if (!cell) {
+        const tr = document.createElement("tr");
+        const tdId = document.createElement("td"); tdId.textContent = l.id;
+        const tdCh = document.createElement("td"); tdCh.textContent = c;
+        const tdVal = document.createElement("td");
+        tr.appendChild(tdId); tr.appendChild(tdCh); tr.appendChild(tdVal);
+        body.appendChild(tr);
+        cell = tdVal;
+        streamCells[key] = cell;
+      }
+      flashCell(cell, v, changed);
+      prevVals[key] = v;
     });
   });
 }

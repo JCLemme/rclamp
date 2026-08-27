@@ -47,6 +47,7 @@ func run(args []string) error {
 	devToken := fs.String("dev-token", "", "in-memory dev token escape hatch")
 	dryRun := fs.Bool("dry-run", false, "simulation only: log states; no ws sink, no radio broadcast")
 	radiosPath := fs.String("radios", "radios.json", "radio deployment config")
+	auditPath := fs.String("audit", "audit.log", "audit log path (empty = stdout)")
 	fs.Parse(args)
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -76,18 +77,17 @@ func run(args []string) error {
 
 	mgr := scene.New(cfg, configRaw, *sandboxBin, preludeSrc, logger)
 
-	// Sinks. Log always. Dry-run is the log-only mode: LogTransmitter prints the
-	// colour bytes but no ws sink and no radio implementation is built (§6.4,
-	// §10). Live mode registers the ws stream and the RadioSink over the
-	// broadcast driver (replacing the byte-blob Transmitter seam in the colour
-	// path).
+	// Sinks. Log always. Dry-run stream serves a ws stream of real STATE frames but no
+	// radio implementation is built (§6.4, §10); LogTransmitter prints the
+	// colour bytes. Live mode adds the RadioSink over the broadcast driver
+	// (replacing the byte-typed Transmitter seam in the colour path).
 	mgr.RegisterSink(sink.NewLogSink(os.Stdout))
 	wsSink := sink.NewWebSocketSink(mgr.Layout(), logger)
+	mgr.RegisterSink(wsSink)
 	var orch *broadcast.Broadcaster
 	if *dryRun {
 		mgr.RegisterSink(sink.NewTransmitterSink(&sink.LogTransmitter{W: os.Stdout}, logger))
 	} else {
-		mgr.RegisterSink(wsSink)
 		rcfg, err := radios.Load(*radiosPath)
 		if err != nil {
 			return fmt.Errorf("radios: %w", err)
@@ -127,9 +127,11 @@ func run(args []string) error {
 	}()
 
 	var auditOut io.Writer = os.Stdout
-	if f, err := os.OpenFile("audit.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-		defer f.Close()
-		auditOut = f
+	if *auditPath != "" {
+		if f, err := os.OpenFile(*auditPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+			defer f.Close()
+			auditOut = f
+		}
 	}
 
 	opts := []api.Option{}

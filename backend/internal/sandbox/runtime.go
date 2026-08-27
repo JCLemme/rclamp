@@ -65,6 +65,11 @@ type Runner struct {
 	// wind down so the orchestrator's graceful stop quits the process instead
 	// of degrading to SIGKILL (§8.4).
 	stdinDone chan struct{}
+	// terminated is closed when v8go terminates execution (update watchdog or
+	// the hard heap cap), poisoning the isolate. Run must wind down and let the
+	// orchestrator respawn a clean process instead of hanging on the
+	// now-unusable isolate (clean#30).
+	terminated chan struct{}
 
 	startTime time.Time
 }
@@ -87,16 +92,17 @@ type fetchResult struct {
 // already concatenated on SET_SCRIPT.
 func New(in io.Reader, out io.Writer) (*Runner, error) {
 	r := &Runner{
-		in:        bufio.NewReader(in),
-		out:       out,
-		scriptCh:  make(chan []byte, 1),
-		stateCh:   make(chan *state.State, 1),
-		fetchCh:   make(chan fetchResult, 64),
-		timers:    map[int64]*timerEntry{},
-		pending:   map[int64]*v8.PromiseResolver{},
-		startTime: time.Now(),
-		watchStop: make(chan struct{}),
-		stdinDone: make(chan struct{}),
+		in:         bufio.NewReader(in),
+		out:        out,
+		scriptCh:   make(chan []byte, 1),
+		stateCh:    make(chan *state.State, 1),
+		fetchCh:    make(chan fetchResult, 64),
+		timers:     map[int64]*timerEntry{},
+		pending:    map[int64]*v8.PromiseResolver{},
+		startTime:  time.Now(),
+		watchStop:  make(chan struct{}),
+		stdinDone:  make(chan struct{}),
+		terminated: make(chan struct{}),
 	}
 	r.iso = v8.NewIsolate(v8.WithResourceConstraints(32<<20, 128<<20))
 	global := v8.NewObjectTemplate(r.iso)
@@ -129,6 +135,8 @@ func (r *Runner) Run() error {
 		select {
 		case <-r.stdinDone:
 			return nil // stdin closed → process winds down (§8.4)
+		case <-r.terminated:
+			return nil // isolate poisoned → respawn a clean process
 		default:
 		}
 		now := time.Now()
@@ -374,10 +382,18 @@ func (r *Runner) tick(now time.Time) {
 		r.updateFailure(err)
 		return
 	}
+	// Every v8.Value created here is a host-created local handle that v8go does
+	// NOT garbage-collect (no finalizer); each must be explicitly Released or it
+	// leaks into the V8 heap. At 100 ticks/s, a leaked handle per tick drives
+	// the isolate up to the hard heap cap (128 MB) in minutes, at which point
+	// v8go Terminates execution and the sandbox dies (the original freeze).
+	defer prevVal.Release()
 	// Timestamps travel as JS Numbers (float64) — exact below 2^53 — because
 	// BigInts are not serializable by JSON.stringify.
 	curVal, _ := v8.NewValue(r.iso, float64(curMS))
+	defer curVal.Release()
 	initVal, _ := v8.NewValue(r.iso, float64(initMS))
+	defer initVal.Release()
 
 	r.tickRunning.Store(true)
 	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
@@ -388,9 +404,11 @@ func (r *Runner) tick(now time.Time) {
 		return
 	}
 	if resVal.IsUndefined() || resVal.IsNull() {
+		resVal.Release()
 		r.updateFailure(fmt.Errorf("update returned %s", resVal.TypeOf()))
 		return
 	}
+	defer resVal.Release()
 
 	outJSON, err := v8.JSONStringify(r.ctx, resVal)
 	if err != nil {
@@ -447,6 +465,17 @@ func (r *Runner) updateFailure(err error) {
 	r.logErrorf("update error: %v", err)
 	_ = r.writeOut(codec.TypeError, []byte(err.Error()))
 	r.failed = true
+	if msg := err.Error(); strings.HasPrefix(msg, "ExecutionTerminated") || r.iso.IsExecutionTerminating() {
+		// v8go terminated execution (watchdog deadline or the hard heap cap);
+		// the isolate is poisoned and must not be reused (clean#30). Signal Run
+		// to wind down so the orchestrator respawns a fresh process rather than
+		// hanging on the dead isolate.
+		select {
+		case <-r.terminated:
+		default:
+			close(r.terminated)
+		}
+	}
 }
 
 // --- timers (V8 thread only) ---
@@ -463,7 +492,11 @@ func (r *Runner) runDueTimers(now time.Time) {
 		if now.Before(t.at) {
 			continue
 		}
-		_, _ = t.fn.Call(r.ctx.Global())
+		// The returned v8.Value is a host handle v8go never auto-releases (see
+		// tick()): leak it here and it accumulates for every timer fire too.
+		if res, err := t.fn.Call(r.ctx.Global()); err == nil {
+			res.Release()
+		}
 		if t.period > 0 {
 			t.at = now.Add(t.period)
 		} else {

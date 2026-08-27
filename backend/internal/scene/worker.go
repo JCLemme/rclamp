@@ -22,6 +22,14 @@ const (
 	cmdStop                       // stop the worker (node removed / shutdown)
 )
 
+// sandboxWriteTimeout bounds a single write to the sandbox's stdin pipe. If
+// the sandbox wedges and stops draining stdin, a blocking write would hold
+// the worker forever and freeze the whole scene upstream; instead we kill
+// the sandbox so the blocked write unblocks (EPIPE) and the process exit
+// triggers a respawn via onSandboxExit. A single bad sandbox must never
+// take down the entire light pipeline.
+const sandboxWriteTimeout = 2 * time.Second
+
 // worker drives one sandbox subprocess for a shader node: it feeds the node's
 // input mailbox to the sandbox stdin and ingests stdout back into the output
 // mailbox, monitoring heartbeats and healing on failure.
@@ -49,6 +57,14 @@ type worker struct {
 
 	lastBeat   time.Time
 	lastPushed uint64
+
+	// lastHeartbeatSpawn is the last time we respawned due to a heartbeat
+	// timeout. It cooldowns that recovery path: a freshly spawned sandbox needs
+	// ~1 s to send its first STATUS, so without a cooldown the run loop's 10 ms
+	// tick would keep re-triggering the timeout -- killing the new (healthy)
+	// process before it can heartbeat, forever. After a respawn we wait a full
+	// heartbeat window before considering the node dead again.
+	lastHeartbeatSpawn time.Time
 }
 
 func newWorker(mgr *Manager, n *node) *worker {
@@ -152,8 +168,10 @@ func (w *worker) run(ctx context.Context) {
 			w.handleFrame(fr)
 		case <-ticker.C:
 			w.pushState()
-			if !w.lastBeat.IsZero() && time.Since(w.lastBeat) > w.mgr.HKTTL {
+			if !w.lastBeat.IsZero() && time.Since(w.lastBeat) > w.mgr.HKTTL &&
+				time.Since(w.lastHeartbeatSpawn) > w.mgr.HKTTL {
 				w.mgr.Logger.Warn("sandbox heartbeat timeout", "shader", w.n.id)
+				w.lastHeartbeatSpawn = time.Now()
 				w.stopProcess()
 				w.spawn()
 				w.spawnSendScript()
@@ -164,10 +182,25 @@ func (w *worker) run(ctx context.Context) {
 
 func (w *worker) write(t byte, p []byte) {
 	w.cmdMu.Lock()
-	defer w.cmdMu.Unlock()
-	if w.stdin != nil {
-		_ = codec.WriteFrame(w.stdin, t, p)
+	stdin := w.stdin
+	proc := w.proc
+	w.cmdMu.Unlock()
+	if stdin == nil {
+		return
 	}
+	// Bound the write: if the sandbox isn't draining stdin the pipe would block
+	// forever and stall the run loop (and thus the whole scene pump). Kill the
+	// sandbox so the write unblocks on EPIPE and the exit respawns it. We do not
+	// hold cmdMu across the write so this kill callback (and heartbeat recovery)
+	// always make progress. All write() callers are on the run-loop goroutine,
+	// so frames stay serialized on the pipe.
+	kill := time.AfterFunc(sandboxWriteTimeout, func() {
+		if proc != nil && proc.Process != nil {
+			_ = proc.Process.Kill()
+		}
+	})
+	defer kill.Stop()
+	_ = codec.WriteFrame(stdin, t, p)
 }
 
 // spawnSendScript pushes SET_LAYOUT (never changes) + SET_SCRIPT.

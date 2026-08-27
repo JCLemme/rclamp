@@ -93,11 +93,22 @@ func (s *WebSocketSink) broadcast(st *state.State) {
 		} else {
 			msg = packed
 		}
+		// Non-blocking enqueue: if the per-client buffer is full, drop the
+		// oldest pending frame (documented latest-value semantics) rather than
+		// blocking until writePump drains it. Never let a slow WS client
+		// back-pressure broadcast -- and therefore the scene pump -- which
+		// would stall the radio/light path too.
 		select {
 		case c.ch <- msg:
 		default:
-			<-c.ch
-			c.ch <- msg
+			select {
+			case <-c.ch:
+			default:
+			}
+			select {
+			case c.ch <- msg:
+			default:
+			}
 		}
 	}
 	s.mu.Unlock()
@@ -133,7 +144,7 @@ func (s *WebSocketSink) writePump(c *wsClient) {
 		if msg == nil {
 			return
 		}
-		c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		c.conn.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
 		if err := c.conn.WriteMessage(msgType, msg); err != nil {
 			return
 		}
