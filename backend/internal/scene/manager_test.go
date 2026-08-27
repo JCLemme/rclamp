@@ -257,6 +257,64 @@ func TestMutedNodeOutputIsDiscarded(t *testing.T) {
 	}
 }
 
+// TestHandleStateRespPersistsUntouched is the pipeline-level persistence
+// guarantee behind the delta model: a shader that returns only light 1 must
+// leave every other light in the scene exactly as its live input had them
+// (the multi-room hazard). It exercises handleStateResp + state.Merge across
+// a real Pack/Unpack boundary, not just the isolated state.Merge unit test.
+func TestHandleStateRespPersistsUntouched(t *testing.T) {
+	m := sceneTestManager(t)
+	m.mu.Lock()
+	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.boxes = append(m.boxes, &Mailbox{})
+	m.rebuildMailboxesLocked()
+	m.mu.Unlock()
+
+	// Seed the node's input (box 0 = roomtone) with a multi-light state: the
+	// "other room" light 33 is on and must not be darkened by a light-1 delta.
+	m.boxes[0].Set(&state.State{InitialTime: 42, Lights: []state.LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100, "blue": 50, "cold": 30, "warm": 20}},
+		{ID: 33, Channels: map[string]uint8{"brightness": 250}},
+	}})
+
+	// Shader returns a delta touching only light 1's red channel.
+	delta := &state.State{InitialTime: 42, Lights: []state.LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 7}},
+	}}
+	payload, err := m.packState(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.handleStateResp(m.nodes[1], payload)
+
+	out, _ := m.boxes[1].Get()
+	if out == nil {
+		t.Fatal("output mailbox empty")
+	}
+	if out.InitialTime != 42 {
+		t.Fatalf("initial_time = %d, want 42 (delta's)", out.InitialTime)
+	}
+	if len(out.Lights) != 2 {
+		t.Fatalf("output lights = %d, want 2 (complete)", len(out.Lights))
+	}
+	byID := map[int]map[string]uint8{}
+	for _, ls := range out.Lights {
+		byID[ls.ID] = ls.Channels
+	}
+	// Light 1: explicit delta wins; untouched channels inherit the input.
+	l1 := byID[1]
+	if l1["red"] != 7 {
+		t.Fatalf("light1 red = %d, want 7 (delta must win)", l1["red"])
+	}
+	if l1["green"] != 100 || l1["blue"] != 50 || l1["cold"] != 30 || l1["warm"] != 20 {
+		t.Fatalf("light1 untouched channels not persisted: %v", l1)
+	}
+	// Light 33 (the "other room"): entirely untouched -> must be unchanged.
+	if byID[33]["brightness"] != 250 {
+		t.Fatalf("light33 brightness = %d, want 250 (must persist)", byID[33]["brightness"])
+	}
+}
+
 // TestMailboxLatestValue pins the latest-value semantics: Set overwrites the
 // previous value, and seq increments monotonically.
 func TestMailboxLatestValue(t *testing.T) {
