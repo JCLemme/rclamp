@@ -73,9 +73,16 @@ latched input + its own timers — regardless of whether input changed.
 - Slow shaders never freeze siblings or downstream: only their own lights'
   rate degrades. Master-beat + latest-value + state.Merge keep this.
 
-## Open decision
+## Resolved decisions (committed as bac07ed / 378e9a8)
 
-- Exact beat wire mechanism (reuse existing STATE frame as the beat vs a new
-  frame type; whether the beat requires layout/state present).
-- Whether timers should tick on master beats or a separate higher-resolution
-  sub-clock in the sandbox.
+- Beat wire: the existing STATE frame carries the beat — the pump sends one
+  STATE per tick via a cmdBeat to every worker, and the sandbox renders
+  edge-triggered on STATE arrival, idling between beats.
+- Timers: serviced by the sandbox's own 1ms idle poll between beats (not on
+  master beats), so a sub-10ms setInterval is preserved.
+
+Note: under master-beat the pump's final-mailbox seq advances once per beat
+even for a static scene (the sink fanout keys on seq change), so the earlier
+claim that "the pump already dedups sink emissions to seq changes" no longer
+holds -- a decision on whether the light driver should be kept at a constant
+100Hz / receive one emite per beat is outstanding.

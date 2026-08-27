@@ -8,10 +8,11 @@ import (
 	"arclamp/internal/measure"
 )
 
-// sync_guard_test.go locks in the two properties the master-beat sync design
-// MUST preserve, as behavioral regression guards against the CURRENT
-// free-running-clock code. They are the yardstick that pins the target
-// invariants before any sync implementation lands:
+// sync_guard_test.go locks in the two isolation properties the master-beat
+// sync implementation MUST preserve, as behavioral regression guards. They
+// were authored against the free-running-clock design as its yardstick, and
+// now validate the landed master-beat rendering (commit: scene: master-beat
+// synchronized rendering):
 //
 //  1. TestSyncSlowShaderDoesNotBlockDownstream — a slow shader must degrade
 //     only its own stage's rate; downstream stages keep ~100Hz cadence and
@@ -26,7 +27,7 @@ import (
 //
 // In a naive input-edge-synchronized design — a node renders only when a NEW
 // upstream frame arrives — both tests FAIL: downstream stalls to the slow/
-// static branch's rate. That is exactly what master-beat sync must avoid.
+// static branch's rate. That is exactly the failure master-beat sync avoids.
 
 // slowBurnShader blocks update() for ~40ms (well under the 100ms sandbox
 // watchdog deadline) each tick, simulating a genuinely slow shader. Its own

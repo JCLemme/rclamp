@@ -103,6 +103,13 @@ func (w *worker) sendCmd(c workerCmd) {
 // told to stop (which requires the run loop to exit). The Manager lock is
 // never held here, so a queue can always make progress.
 func (w *worker) drainCmds() (stopped bool) {
+	// beatPushed tracks whether a cmdBeat has been serviced this drain batch,
+	// so a burst of beats queued while the run loop was busy (e.g. wedged in a
+	// slow write) coalesce into one push: the mailbox is latest-value, so the
+	// intermediate beats carry nothing new and a single latest push per batch
+	// is sufficient. Structural commands (restart/set-script/stop) still reset
+	// the batch, so they never get coalesced away.
+	beatPushed := false
 	for {
 		w.qmu.Lock()
 		if len(w.pending) == 0 {
@@ -114,15 +121,21 @@ func (w *worker) drainCmds() (stopped bool) {
 		w.qmu.Unlock()
 		switch c {
 		case cmdSetScript:
+			beatPushed = false
 			w.spawnSendScript()
 		case cmdRestart:
+			beatPushed = false
 			w.stopProcess()
 			w.spawn()
 			w.spawnSendScript()
 		case cmdBeat:
+			if beatPushed {
+				continue
+			}
 			// Master beat: the pump drives rendering. Push the latest input
 			// state to the sandbox even if unchanged — the STATE frame IS the
 			// render trigger for the sandbox's master-aligned clock.
+			beatPushed = true
 			w.pushState()
 		case cmdStop:
 			w.stopGracefully()

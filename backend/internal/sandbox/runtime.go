@@ -26,7 +26,6 @@ import (
 
 // Tunables (§5.2, §5.4).
 const (
-	TickInterval   = 10 * time.Millisecond
 	UpdateDeadline = 100 * time.Millisecond
 	HeartbeatEvery = time.Second
 	// idlePoll is the sandbox's idle wake granularity between master beats.
