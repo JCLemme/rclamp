@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"arclamp/internal/measure"
 	"arclamp/internal/room"
 	"arclamp/internal/sink"
 	"arclamp/internal/state"
@@ -44,7 +45,12 @@ type Manager struct {
 	sinkCtx    context.Context
 	sinkCancel context.CancelFunc
 	wg         sync.WaitGroup
-	StopGrace  time.Duration
+	StopGrace time.Duration
+
+	// probe, when non-nil, receives per-stage jitter timing from the
+	// worker hot path. Jitter tests install one before Run; production leaves
+	// it nil, so the hot path costs nothing.
+	probe *measure.Probe
 }
 
 // New constructs the manager; call Run(ctx) afterwards.
@@ -72,6 +78,29 @@ func New(cfg *state.Config, configRaw []byte, sandboxBin string, prel func() str
 }
 
 // Accessors.
+// Probe helpers. They guard on m.probe, which is nil in production, so the
+// hot path they sit on costs a single nil-check.
+func (m *Manager) probeUpdate(id int64, dur time.Duration) {
+	if p := m.probe; p != nil {
+		p.Update(id, dur)
+	}
+}
+func (m *Manager) probeOut(id int64, at time.Time, init int64) {
+	if p := m.probe; p != nil {
+		p.Out(id, at, init)
+	}
+}
+func (m *Manager) probePush(id int64, skipped uint64, at time.Time, init int64) {
+	if p := m.probe; p != nil {
+		p.Push(id, skipped, at, init)
+	}
+}
+func (m *Manager) probeSandboxAvg(id int64, lastTickMs uint16) {
+	if p := m.probe; p != nil {
+		p.Sandbox(id, lastTickMs)
+	}
+}
+
 func (m *Manager) Layout() *state.Layout    { return m.layout }
 func (m *Manager) Config() *state.Config    { return m.sd }
 func (m *Manager) RoomTone() *room.RoomTone { return m.rt }
@@ -267,6 +296,9 @@ func (m *Manager) handleStateResp(n *node, payload []byte) {
 	}
 	state.Merge(st, prev, m.layout)
 	n.out.Load().Set(st)
+	if p := m.probe; p != nil {
+		p.Out(n.id, time.Now(), st.InitialTime)
+	}
 	n.setState(StateRunning)
 }
 

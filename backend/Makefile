@@ -18,11 +18,12 @@
 
 SOAK_TIME   ?= 20
 SOAK_TMPDIR ?= .soak-tmp
+JITTER_TIME ?= 5
 
 BIN := bin
 GO  := go
 
-.PHONY: run build test vet race soak soak-race fuzz clean
+.PHONY: run build test vet race soak soak-race jitter jitter-race fuzz clean
 
 # Default: run the dev server (flags point at config/dev/, sandbox from BIN).
 run:
@@ -57,6 +58,22 @@ soak-race:
 	mkdir -p $(CURDIR)/$(SOAK_TMPDIR)
 	TMPDIR=$(CURDIR)/$(SOAK_TMPDIR) ARCLAMP_SOAK=$(SOAK_TIME)s \
 		$(GO) test -race ./internal/scene -run '^TestChaosSoak$$' -count=1 -v
+
+# Jitter harness: real Manager + real sandboxes, a chained shader pipeline, and
+# instrumentation report (per-node update round-trips, per-stage cadence and
+# staleness, input-frame skips, and sink-end delivery jitter/latency/drops).
+# JITTER_TIME is the measurement window in seconds; the test is liveness-only
+# (never flaky) and the full report prints via -v.
+jitter:
+	mkdir -p $(CURDIR)/$(SOAK_TMPDIR)
+	TMPDIR=$(CURDIR)/$(SOAK_TMPDIR) ARCLAMP_JITTER=$(JITTER_TIME)s \
+		$(GO) test ./internal/scene -run '^TestJitterPipeline$$' -count=1 -v
+
+# Same under -race (report reflects -race scheduling overhead, not wall timing).
+jitter-race:
+	mkdir -p $(CURDIR)/$(SOAK_TMPDIR)
+	TMPDIR=$(CURDIR)/$(SOAK_TMPDIR) ARCLAMP_JITTER=$(JITTER_TIME)s \
+		$(GO) test -race ./internal/scene -run '^TestJitterPipeline$$' -count=1 -v
 
 # Fuzz the state/codec/radio decoders. Run for a real budget (90s+ each)
 # before ships; the seed corpora already run inside `make test` and `make race`.

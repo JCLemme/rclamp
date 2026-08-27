@@ -57,6 +57,7 @@ type worker struct {
 
 	lastBeat   time.Time
 	lastPushed uint64
+	lastPushAt time.Time
 
 	// lastHeartbeatSpawn is the last time we respawned due to a heartbeat
 	// timeout. It cooldowns that recovery path: a freshly spawned sandbox needs
@@ -140,12 +141,22 @@ func (w *worker) pushState() {
 	if seq == w.lastPushed {
 		return
 	}
+	// Skip frames only counts real mid-run coalescing: the first push after
+	// spawn starts with lastPushed=0, so the mailbox may already have advanced
+	// during startup — that cold-start gap is not a pipeline drop.
+	var skip uint64
+	if w.lastPushed != 0 && seq > w.lastPushed+1 {
+		skip = seq - w.lastPushed - 1
+	}
 	w.lastPushed = seq
+	w.lastPushAt = time.Now()
+	w.mgr.probePush(w.n.id, skip, w.lastPushAt, st.InitialTime)
 	packed, err := w.mgr.packState(st)
 	if err != nil {
 		return
 	}
 	w.write(codec.TypeState, packed)
+
 }
 
 func (w *worker) run(ctx context.Context) {
@@ -323,11 +334,15 @@ func (w *worker) handleFrame(f codec.Frame) {
 	n := w.n
 	switch f.Type {
 	case codec.TypeStateResp:
+		if !w.lastPushAt.IsZero() {
+			w.mgr.probeUpdate(w.n.id, time.Since(w.lastPushAt))
+		}
 		w.mgr.handleStateResp(n, f.Payload)
 	case codec.TypeStatus:
 		w.lastBeat = time.Now()
-		if up, _, _, err := codec.ParseStatus(f.Payload); err == nil {
+		if up, tickMs, _, err := codec.ParseStatus(f.Payload); err == nil {
 			n.uptime.Store(uint64(up))
+			w.mgr.probeSandboxAvg(w.n.id, tickMs)
 		}
 		// A shader that errored still heartbeats (the STATUS path is
 		// independent of `failed`), so don't let a ≤1 s-away heartbeat
