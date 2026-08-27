@@ -282,6 +282,10 @@ The stored template is validated against the config at write time. When the scen
 roomtone rebuilds a fresh state array **each tick** from this template, setting
 `initial_time` to the tick wall-clock.
 
+The **boot default** (before any template is set) lights the room rather than
+leaving it dark: warm-white at 80%, i.e. `{ "all": { "warm": 204, "brightness": 204 } }`
+(204 = round(0.8 × 255)) — the BR30s warm, the relay PAR30s on at 80%.
+
 It is set via **`PUT /v1/shader/0`** with the template as the body (Section 10) — there is
 deliberately no separate roomtone endpoint; the fixed ID *is* the uniform access path.
 

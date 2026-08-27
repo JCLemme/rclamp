@@ -21,20 +21,31 @@ func roomTestRT(t *testing.T) (*RoomTone, *state.Config) {
 	return New(&cfg), &cfg
 }
 
-// TestDefaultTemplateOff ensures a fresh RoomTone produces an all-off blank
-// state (the wanted default before any template is set).
-func TestDefaultTemplateOff(t *testing.T) {
+// TestDefaultWarmTemplate ensures a fresh RoomTone produces warm-white light
+// at 80% (the wanted default before any template is set): the color BR30s get
+// warm=204 (red/green/blue/cold off), and the relay PAR30s get brightness=204
+// (on at 80%) so a fresh boot is lit, not dark.
+func TestDefaultWarmTemplate(t *testing.T) {
 	rt, _ := roomTestRT(t)
 	bl := rt.State(1710000000000)
 	if len(bl.Lights) != 2 {
 		t.Fatalf("lights = %d, want 2", len(bl.Lights))
 	}
+	byID := map[int]state.LightState{}
 	for _, ls := range bl.Lights {
-		for _, v := range ls.Channels {
-			if v != 0 {
-				t.Fatalf("light %d channel non-zero in default template: %v", ls.ID, ls.Channels)
-			}
+		byID[ls.ID] = ls
+	}
+	br := byID[1].Channels
+	if br["warm"] != 204 {
+		t.Fatalf("br30 warm = %d, want 204 (80%%)", br["warm"])
+	}
+	for _, c := range []string{"red", "green", "blue", "cold"} {
+		if br[c] != 0 {
+			t.Fatalf("br30 %s = %d, want 0", c, br[c])
 		}
+	}
+	if got := byID[33].Channels["brightness"]; got != 204 {
+		t.Fatalf("par30 brightness = %d, want 204 (on at 80%%)", got)
 	}
 }
 

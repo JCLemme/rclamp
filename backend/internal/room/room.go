@@ -27,12 +27,14 @@ type RoomTone struct {
 }
 
 // New creates a RoomTone for the given physical config with a default
-// template (off; warm-white available once set).
+// template: the room comes on as warm light at 80% (warm channel for color
+// lights, brightness for relay spotlights), so a fresh boot lit rather than
+// dark. 204 = round(0.8 * 255).
 func New(cfg *state.Config) *RoomTone {
 	return &RoomTone{
 		cfg: cfg,
 		template: &Template{
-			All:    map[string]uint8{},
+			All:    map[string]uint8{"warm": 204, "brightness": 204},
 			Lights: map[int]map[string]uint8{},
 		},
 	}
