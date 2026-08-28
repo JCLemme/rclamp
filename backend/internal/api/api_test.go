@@ -39,6 +39,20 @@ while read x; do :; done
 	return p
 }
 
+// newTestStore builds a temp-registry token store (full-access-capable).
+func newTestStore(t *testing.T) *auth.TokenStore {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "token.key"), []byte("test-key-0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.NewTokenStore(filepath.Join(dir, "tokens.json"), filepath.Join(dir, "token.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 	t.Helper()
 	cfgRaw := `{"id_width":1,"lights":[
@@ -56,7 +70,8 @@ func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 
 	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
 	verifier := auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken})
-	srv := New(mgr, &cfg, verifier, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil)
+	store := newTestStore(t)
+	srv := New(mgr, &cfg, verifier, store, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, mgr
@@ -124,19 +139,25 @@ func TestAPIFlow(t *testing.T) {
 	}
 
 	// create a shader
-	code, body = do(t, ts, "POST", "/v1/scene/shader", `{"script":"function update(p,c,i){return {lights:[]}}","position":"bottom"}`)
+	code, body = do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"function update(p,c,i){return {lights:[]}}","position":"bottom"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
 	var d map[string]any
 	_ = json.Unmarshal([]byte(body), &d)
 	id := int64(d["id"].(float64))
+	if d["type"].(string) != "js" {
+		t.Fatalf("type: %v", d["type"])
+	}
 	if d["position"].(float64) != 1 {
 		t.Fatalf("position: %v", d["position"])
 	}
 
 	// scene now has 2
 	code, body = do(t, ts, "GET", "/v1/scene", "")
+	if !strings.Contains(body, `"type":"roomtone"`) {
+		t.Fatalf("scene roomtone missing type: %s", body)
+	}
 	if !strings.Contains(body, `"id":1`) {
 		t.Fatalf("scene missing shader: %s", body)
 	}
@@ -163,8 +184,8 @@ func TestAPIFlow(t *testing.T) {
 		t.Fatalf("move: %d", code)
 	}
 
-	// roomtone template update
-	code, body = do(t, ts, "PUT", "/v1/shader/0", `{"all":{"red":0,"green":0,"blue":0,"cold":255,"warm":255}}`)
+	// roomtone template update (merge delta: one light, every channel)
+	code, body = do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"1":{"red":0,"green":0,"blue":0,"cold":255,"warm":255}}}`)
 	if code != 200 || !strings.Contains(body, `"cold":255`) {
 		t.Fatalf("roomtone set: %d %s", code, body)
 	}
@@ -201,7 +222,7 @@ func itoa(n int64) string {
 // non-trivial scene must land at the end, not second-to-last (H2).
 func TestCreateBottomAppends(t *testing.T) {
 	ts, _ := testServer(t)
-	script := `{"script":"function update(p,c,i){return {lights:[]}}","position":"bottom"}`
+	script := `{"type":"js","script":"function update(p,c,i){return {lights:[]}}","position":"bottom"}`
 
 	if code, body := do(t, ts, "POST", "/v1/scene/shader", script); code != http.StatusCreated {
 		t.Fatalf("create shader1: %d %s", code, body)
@@ -231,6 +252,24 @@ func TestCreateBottomAppends(t *testing.T) {
 	}
 }
 
+// TestCreateRequiresType ensures POST /v1/scene/shader demands a "js" type:
+// an absent, unknown, or reserved (roomtone) type is rejected with 400
+// bad_type before any compile work: the roomtone exists only from boot and
+// cannot be minted through the API.
+func TestCreateRequiresType(t *testing.T) {
+	ts, _ := testServer(t)
+	for _, body := range []string{
+		`{"script":"function update(p,c,i){return {lights:[]}}"}`,                      // missing
+		`{"type":"roomtone","script":"function update(p,c,i){return {lights:[]}}"}`,    // reserved
+		`{"type":"python","script":"function update(p,c,i){return {lights:[]}}"}`,     // unknown
+	} {
+		code, resp := do(t, ts, "POST", "/v1/scene/shader", body)
+		if code != http.StatusBadRequest || !strings.Contains(resp, "bad_type") {
+			t.Fatalf("create with %s: code=%d body=%s, want 400 bad_type", body, code, resp)
+		}
+	}
+}
+
 // TestCORSAllowlist ensures the CORS origin policy follows the allowlist:
 // empty allowlist = dev permissive "*", non-empty = echo an allowed origin,
 // and a disallowed origin gets no Allow-Origin header (M5).
@@ -248,7 +287,8 @@ func TestCORSAllowlist(t *testing.T) {
 	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
 
 	// Dev (empty allowlist): permissive.
-	dev := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}),
+	store := newTestStore(t)
+	dev := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}), store,
 		ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil)
 	ts := httptest.NewServer(dev.Handler())
 	req, _ := http.NewRequest("GET", ts.URL+"/v1/scene", nil)
@@ -263,8 +303,16 @@ func TestCORSAllowlist(t *testing.T) {
 		t.Fatalf("dev allow-origin = %q, want *", got)
 	}
 
-	locked := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}),
-		ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, []string{"https://ui.example"})
+	authPath := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"cors_allowed_origins":["https://ui.example"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authCfg, err := auth.LoadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}), store,
+		ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, authCfg.CorsAllowedOrigins)
 	ts2 := httptest.NewServer(locked.Handler())
 	defer ts2.Close()
 
@@ -313,12 +361,13 @@ func TestCheckBestEffort(t *testing.T) {
 	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
 
 	// sandboxBin points to a non-existent binary: validateScript must pass.
-	srv := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}),
+	store := newTestStore(t)
+	srv := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}), store,
 		ws, logger, filepath.Join(t.TempDir(), "no-such-sandbox"), func() string { return "" }, io.Discard, nil)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"script":"function update(p,c,i){return {lights:[]}}"}`)
+	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"function update(p,c,i){return {lights:[]}}"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("write with missing check binary = %d %s, want 201 (best-effort)", code, body)
 	}
@@ -329,7 +378,7 @@ func TestCheckBestEffort(t *testing.T) {
 // was declared in the descriptor but never populated).
 func TestCreatedAtPopulated(t *testing.T) {
 	ts, _ := testServer(t)
-	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"script":"function update(p,c,i){return {lights:[]}}"}`)
+	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"function update(p,c,i){return {lights:[]}}"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -362,7 +411,7 @@ func TestRoomTemplateRejectsUnknownLightID(t *testing.T) {
 func TestOversizeBodyRejected(t *testing.T) {
 	ts, _ := testServer(t)
 	script := `function update(p,c,i){return {lights:[]}}` + strings.Repeat(" ", 300<<10)
-	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"script":"`+script+`"}`)
+	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"`+script+`"}`)
 	if code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversize create: code=%d body=%s, want 413", code, body)
 	}
@@ -373,7 +422,7 @@ func TestOversizeBodyRejected(t *testing.T) {
 func TestModifiedByAtPopulated(t *testing.T) {
 	ts, _ := testServer(t)
 	code, body := do(t, ts, "POST", "/v1/scene/shader",
-		`{"script":"function update(p,c,i){return {lights:[]}}"}`)
+		`{"type":"js","script":"function update(p,c,i){return {lights:[]}}"}`)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -415,12 +464,13 @@ func TestAuditLineHasTs(t *testing.T) {
 	t.Cleanup(cancel)
 	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
 	var buf bytes.Buffer
-	srv := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}),
+	store := newTestStore(t)
+	srv := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}), store,
 		ws, logger, shimSandbox(t), func() string { return "" }, &buf, nil)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
-	do(t, ts, "POST", "/v1/scene/shader", `{"script":"function update(p,c,i){return {lights:[]}}"}`)
+	do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"function update(p,c,i){return {lights:[]}}"}`)
 	line := buf.String()
 	var rec map[string]any
 	if err := json.Unmarshal([]byte(strings.SplitN(line, "\n", 2)[0]), &rec); err != nil {
@@ -446,7 +496,8 @@ func TestHealthPayload(t *testing.T) {
 	verifier := auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken})
 
 	// Live rig shape: radios present, dry_run false.
-	srv := New(mgr, &cfg, verifier, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil,
+	store := newTestStore(t)
+	srv := New(mgr, &cfg, verifier, store, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil,
 		WithRadioHealth(func() []RadioHealth {
 			return []RadioHealth{{Name: "base-a", Connected: true, Channel: 3}}
 		}))
@@ -478,12 +529,174 @@ func TestHealthDryRun(t *testing.T) {
 	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
 	verifier := auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken})
 	// No WithRadioHealth: broadcast never built in dry-run -> empty radios.
-	srv := New(mgr, &cfg, verifier, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil, WithDryRun())
+	store := newTestStore(t)
+	srv := New(mgr, &cfg, verifier, store, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil, WithDryRun())
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
 
 	code, body := do(t, ts, "GET", "/v1/scene/health", "")
 	if code != 200 || !strings.Contains(body, `"dry_run":true`) || !strings.Contains(body, `"radios":[]`) {
 		t.Fatalf("dry-run health: %d %s", code, body)
+	}
+}
+
+// TestTokenAPI exercises the token-management endpoints end to end: mint with
+// a full-access token, enforce mint permission (403 for a non-mint token), and
+// revoke-with-cascade over the API.
+func TestTokenAPI(t *testing.T) {
+	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8}}]}`
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.Run(ctx)
+	t.Cleanup(cancel)
+	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
+	store := newTestStore(t)
+	// The verifier chain is exactly main.go's: the token store first (real
+	// service tokens), then the dev hatch.
+	verifier := auth.Verifier(auth.Any{store, &auth.DevProvider{Name: "dev", Token: testDevToken}})
+	srv := New(mgr, &cfg, verifier, store, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	req := func(token, method, path, body string) (int, string) {
+		t.Helper()
+		var r io.Reader
+		if body != "" {
+			r = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, r)
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+
+	// Mint via API with the full-access dev token → 201 + plaintext once.
+	code, body := req(testDevToken, "POST", "/v1/tokens", `{"name":"demo","permissions":["control"],"tags":["site"]}`)
+	if code != http.StatusCreated {
+		t.Fatalf("mint = %d %s", code, body)
+	}
+	var minted struct {
+		ID    string `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &minted); err != nil || minted.Token == "" || minted.ID == "" {
+		t.Fatalf("mint response unparsable: %s", body)
+	}
+
+	// The minted token authenticates (control perms) but cannot mint → 403.
+	if code, _ := req(minted.Token, "GET", "/v1/lights", ""); code != http.StatusOK {
+		t.Errorf("minted token on /v1/lights = %d, want 200", code)
+	}
+	if code, _ := req(minted.Token, "POST", "/v1/tokens", `{"name":"x"}`); code != http.StatusForbidden {
+		t.Errorf("non-mint token minting = %d, want 403", code)
+	}
+
+	// List shows the entry without secrets.
+	code, body = req(testDevToken, "GET", "/v1/tokens", "")
+	if code != http.StatusOK || !strings.Contains(body, `"name":"demo"`) || strings.Contains(body, "sha256") {
+		t.Errorf("list = %d %s", code, body)
+	}
+
+	// Revoke the minted token (and any descendants) via the API.
+	code, body = req(testDevToken, "DELETE", "/v1/tokens/"+minted.ID, "")
+	if code != http.StatusOK {
+		t.Fatalf("revoke = %d %s", code, body)
+	}
+	if code, _ := req(minted.Token, "GET", "/v1/lights", ""); code != http.StatusUnauthorized {
+		t.Errorf("revoked token on /v1/lights = %d, want 401", code)
+	}
+
+	// Unknown revoke id → 404.
+	if code, _ := req(testDevToken, "DELETE", "/v1/tokens/ffffffffffff", ""); code != http.StatusNotFound {
+		t.Errorf("revoke unknown = %d, want 404", code)
+	}
+}
+
+// TestRoomtoneMergePartial ensures PUT /v1/shader/0 acts as a delta: naming
+// one light changes only that light (and only the channels named) — every
+// other light keeps its current template value.
+func TestRoomtoneMergePartial(t *testing.T) {
+	ts, _ := testServer(t)
+	// Default roomtone: warm 204 everywhere it exists. Tune only light 33.
+	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"33":{"brightness":100}}}`)
+	if code != http.StatusOK {
+		t.Fatalf("roomtone merge: %d %s", code, body)
+	}
+	code, body = do(t, ts, "GET", "/v1/shader/0", "")
+	if code != http.StatusOK {
+		t.Fatalf("get roomtone: %d", code)
+	}
+	if !strings.Contains(body, `"brightness":100`) {
+		t.Fatalf("merged value missing: %s", body)
+	}
+	if !strings.Contains(body, `"warm":204`) {
+		t.Fatalf("untouched light value not preserved: %s", body)
+	}
+}
+
+// TestRoomtoneEmptyBodyNoop pins the anti-P0 guarantee: a PUT with nothing to
+// merge in (empty object, or a body that only names keys the template does
+// not use, like a script) must leave the roomtone exactly as it was — it can
+// never darken the room.
+func TestRoomtoneEmptyBodyNoop(t *testing.T) {
+	ts, _ := testServer(t)
+	_, before := do(t, ts, "GET", "/v1/shader/0", "")
+	for _, body := range []string{`{}`, `{"script":"function update(p,c,i){return {lights:[]}}"}`} {
+		code, resp := do(t, ts, "PUT", "/v1/shader/0", body)
+		if code != http.StatusOK {
+			t.Fatalf("noop put %s = %d %s", body, code, resp)
+		}
+		_, after := do(t, ts, "GET", "/v1/shader/0", "")
+		if before != after {
+			t.Fatalf("noop put changed roomtone\nbefore: %s\nafter: %s", before, after)
+		}
+	}
+}
+
+// TestInvalidPathIDUnknown pins the pathID fix: a non-numeric {id} must 404,
+// never alias id 0 and rewrite the roomtone template.
+func TestInvalidPathIDUnknown(t *testing.T) {
+	ts, _ := testServer(t)
+	_, before := do(t, ts, "GET", "/v1/shader/0", "")
+	put := `{"lights":{"1":{"cold":30}}}`
+	if code, _ := do(t, ts, "GET", "/v1/shader/abc", ""); code != http.StatusNotFound {
+		t.Fatalf("GET /v1/shader/abc = %d, want 404", code)
+	}
+	if code, _ := do(t, ts, "PUT", "/v1/shader/abc", put); code != http.StatusNotFound {
+		t.Fatalf("PUT /v1/shader/abc = %d, want 404", code)
+	}
+	if code, _ := do(t, ts, "DELETE", "/v1/shader/abc", ""); code != http.StatusNotFound {
+		t.Fatalf("DELETE /v1/shader/abc = %d, want 404", code)
+	}
+	if code, _ := do(t, ts, "POST", "/v1/shader/abc/position", `{"position":1}`); code != http.StatusNotFound {
+		t.Fatalf("POST /v1/shader/abc/position = %d, want 404", code)
+	}
+	if code, _ := do(t, ts, "POST", "/v1/shader/abc/muted", `{"muted":true}`); code != http.StatusNotFound {
+		t.Fatalf("POST /v1/shader/abc/muted = %d, want 404", code)
+	}
+	_, after := do(t, ts, "GET", "/v1/shader/0", "")
+	if before != after {
+		t.Fatalf("invalid path id mutated roomtone\nbefore: %s\nafter: %s", before, after)
+	}
+}
+
+// TestRoomTemplateRejectsUnknownChannel ensures PUT /v1/shader/0 rejects a
+// channel name the config does not define for the light.
+func TestRoomTemplateRejectsUnknownChannel(t *testing.T) {
+	ts, _ := testServer(t)
+	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"1":{"nope":5}}}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("PUT roomtone unknown channel: code=%d body=%s, want 400", code, body)
 	}
 }

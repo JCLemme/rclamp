@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,8 +10,10 @@ import (
 	"net/http"
 	"os/exec"
 	"strconv"
+	"time"
 
 	"arclamp/internal/room"
+	"arclamp/internal/scene"
 )
 
 func (s *Server) getScene(w http.ResponseWriter, r *http.Request) {
@@ -27,6 +30,7 @@ func (s *Server) deleteScene(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 	id, _ := identityFrom(r.Context())
 	var body struct {
+		Type     string          `json:"type"`
 		Script   string          `json:"script"`
 		Position json.RawMessage `json:"position"` // null | int | "top" | "bottom"
 	}
@@ -34,12 +38,19 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		s.bodyErr(w, err)
 		return
 	}
-	if err := s.validateScript(body.Script); err != nil {
+	// Only JS shaders are creatable today; the roomtone exists from boot and
+	// has no create path, so anything but "js" is rejected outright (before
+	// the compile check — no point spawning a sandbox for a bad type).
+	if body.Type != scene.TypeJS {
+		writeErr(w, http.StatusBadRequest, "bad_type", `only "js" shaders can be created`)
+		return
+	}
+	if err := s.validateScript(r, body.Script); err != nil {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
 	pos := parsePosition(body.Position, s.mgr.Len())
-	sid, err := s.mgr.AddShader(body.Script, pos, id.Name)
+	sid, err := s.mgr.AddShader(body.Type, body.Script, pos, id.Name())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
@@ -50,7 +61,10 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getShader(w http.ResponseWriter, r *http.Request) {
-	sid := pathID(r)
+	sid, ok := pathID(w, r)
+	if !ok {
+		return
+	}
 	d, ok := s.mgr.GetShader(sid)
 	if !ok {
 		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
@@ -60,7 +74,10 @@ func (s *Server) getShader(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
-	idn := pathID(r)
+	idn, ok := pathID(w, r)
+	if !ok {
+		return
+	}
 	actor, _ := identityFrom(r.Context())
 	if idn == 0 {
 		var tpl room.Template
@@ -72,8 +89,14 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "bad_template", err.Error())
 			return
 		}
-		s.mgr.RoomTone().Set(&tpl)
-		s.auditLine(actor, "roomtone.set", map[string]any{})
+		// Merge semantics (§4.3): the body is a delta over the running
+		// template — an empty PUT (or one naming no lights) changes nothing,
+		// so it can never darken the room by accident; a PUT naming one light
+		// leaves every other light exactly as it was.
+		s.mgr.RoomTone().Merge(&tpl)
+		if len(tpl.Lights) > 0 {
+			s.auditLine(actor, "roomtone.set", map[string]any{})
+		}
 		d, _ := s.mgr.GetShader(0)
 		writeJSON(w, http.StatusOK, d)
 		return
@@ -85,11 +108,11 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 		s.bodyErr(w, err)
 		return
 	}
-	if err := s.validateScript(body.Script); err != nil {
+	if err := s.validateScript(r, body.Script); err != nil {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
-	if !s.mgr.SetScript(idn, body.Script, actor.Name) {
+	if !s.mgr.SetScript(idn, body.Script, actor.Name()) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
 		return
 	}
@@ -99,7 +122,10 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteShader(w http.ResponseWriter, r *http.Request) {
-	idn := pathID(r)
+	idn, ok := pathID(w, r)
+	if !ok {
+		return
+	}
 	actor, _ := identityFrom(r.Context())
 	if idn == 0 {
 		writeErr(w, http.StatusConflict, "roomtone", "roomtone cannot be deleted")
@@ -114,7 +140,10 @@ func (s *Server) deleteShader(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) moveShader(w http.ResponseWriter, r *http.Request) {
-	idn := pathID(r)
+	idn, ok := pathID(w, r)
+	if !ok {
+		return
+	}
 	actor, _ := identityFrom(r.Context())
 	if idn == 0 {
 		writeErr(w, http.StatusConflict, "roomtone", "roomtone position is fixed")
@@ -142,7 +171,10 @@ func (s *Server) moveShader(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
-	idn := pathID(r)
+	idn, ok := pathID(w, r)
+	if !ok {
+		return
+	}
 	actor, _ := identityFrom(r.Context())
 	if idn == 0 {
 		writeErr(w, http.StatusConflict, "roomtone", "roomtone cannot be muted")
@@ -209,9 +241,16 @@ func (s *Server) getHealth(w http.ResponseWriter, r *http.Request) {
 
 // --- helpers ---
 
-func pathID(r *http.Request) int64 {
-	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	return id
+// pathID parses the {id} path segment. A non-numeric id names no shader and
+// must 404 — a failed parse must never alias id 0, which used to turn
+// PUT /v1/shader/abc into a roomtone template write (the dark-room bug).
+func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+		return 0, false
+	}
+	return id, true
 }
 
 // parsePosition maps {"position": N|"top"|"bottom"} to an insertion index.
@@ -261,22 +300,40 @@ func jsonLimit(r *http.Request, v any) error {
 }
 
 // bodyErr maps a request-body error to the HTTP status: oversize → 413,
-// malformed → 400.
+// malformed → 400. (The previous tail recursed on itself — any malformed
+// body hung the handler.)
 func (s *Server) bodyErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, errBodyTooLarge) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 		return
 	}
-	s.bodyErr(w, err)
+	writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
 }
 
-func (s *Server) validateScript(script string) error {
-	cmd := exec.Command(s.sandboxBin, "--check")
+// scriptCheckTimeout bounds one write-time --check compile. A hung compile
+// (pathological script, wedged sandbox binary) must not pin a handler
+// goroutine and a V8 process forever; on timeout the write is accepted — the
+// runtime heal path (sandbox watchdog + respawn cap) is the trust boundary,
+// not this pre-check (M10.1). The user opted out of a concurrency cap: the
+// OOM killer is the contention backstop.
+const scriptCheckTimeout = 5 * time.Second
+
+func (s *Server) validateScript(r *http.Request, script string) error {
+	ctx, cancel := context.WithTimeout(r.Context(), scriptCheckTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, s.sandboxBin, "--check")
 	cmd.Stdin = bytes.NewBufferString(s.prelude() + "\n" + script)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()
 	if err == nil {
+		return nil
+	}
+	if ctx.Err() == context.DeadlineExceeded {
+		// --check infra hang: best-effort accept (same contract as an
+		// unavailable binary). The live shader's own watchdog and respawn cap
+		// is where a genuinely bad script is caught.
+		s.logger.Warn("script check timed out; accepting write", "err", err)
 		return nil
 	}
 	var exitErr *exec.ExitError
@@ -301,11 +358,6 @@ func (s *Server) validateRoomTemplate(t *room.Template) error {
 		validIDs[light.ID] = true
 		for _, name := range light.Channels.Names {
 			known[name] = true
-		}
-	}
-	for name := range t.All {
-		if !known[name] {
-			return fmt.Errorf("unknown channel %q in all", name)
 		}
 	}
 	for id, ch := range t.Lights {

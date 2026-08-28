@@ -211,7 +211,7 @@ func TestWorkerRealLiveness(t *testing.T) {
 	cancel := runManager(t, m)
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
-	id, err := m.AddShader(liveShader, 1, "t")
+	id, err := m.AddShader("js", liveShader, 1, "t")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestWorkerRealCrashRespawn(t *testing.T) {
 	cancel := runManager(t, m)
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
-	id, err := m.AddShader(liveShader, 1, "t")
+	id, err := m.AddShader("js", liveShader, 1, "t")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +312,7 @@ func TestWorkerRealGracefulStop(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
 	for range 3 {
-		if _, err := m.AddShader(liveShader, 1, "t"); err != nil {
+		if _, err := m.AddShader("js", liveShader, 1, "t"); err != nil {
 			t.Fatal(err)
 		}
 	}

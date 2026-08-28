@@ -3,6 +3,8 @@ package scene
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -31,6 +33,21 @@ type Manager struct {
 	HKTTL      time.Duration
 
 	rt *room.RoomTone
+
+	// Respawn pacing (clean-todo #35): BackoffBase/BackoffMax shape the
+	// exponential delay between failed sandbox starts, and MaxStartFails caps
+	// the retry budget before a node goes terminal (StateError) instead of
+	// fork-bombing. Zero values in New default to 100ms / 5s / 8.
+	BackoffBase  time.Duration
+	BackoffMax   time.Duration
+	MaxStartFails int
+
+	// LKGClean is how long a changed script must run without error before it
+	// is promoted to last-known-good (item b): a script that has proven itself
+	// for LKGClean is never discarded by a later crash rollback. Zero or
+	// negative disables promotion (the old behavior: LKG updates only on the
+	// next script change). Default 15m; tests shrink it.
+	LKGClean time.Duration
 
 	nextID int64
 
@@ -70,6 +87,12 @@ func New(cfg *state.Config, configRaw []byte, sandboxBin string, prel func() str
 		sinkCtx:    sinkCtx,
 		sinkCancel: sinkCancel,
 		StopGrace:  time.Second,
+		LKGClean:   15 * time.Minute,
+		// Respn defaults (clean-todo #35): 100ms base, 5s cap, 8 failed
+		// starts before the node stops retrying. Tests override.
+		BackoffBase:  100 * time.Millisecond,
+		BackoffMax:   5 * time.Second,
+		MaxStartFails: 8,
 	}
 	roomNode := newRoom()
 	m.nodes = []*node{roomNode}
@@ -141,11 +164,54 @@ func (m *Manager) scriptPayload(n *node) []byte {
 	return append(append(buf, l[:]...), init...)
 }
 
+// promoteLKGs promotes any changed script whose clean-running window has
+// elapsed (item b / clean-todo #20): the LKG becomes "the last script that
+// proved itself", not merely "the script before my last edit", so a crash
+// days after an edit rolls back to the good script instead of throwing away
+// weeks of proven behavior. A no-op per node when LKGClean <= 0 (disabled),
+// the script has not changed, or its window has not elapsed.
+func (m *Manager) promoteLKGs(now time.Time) {
+	if m.LKGClean <= 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, n := range m.nodes {
+		if n.isRoom || n.script == "" || n.script == n.lkg || n.changedAt.IsZero() {
+			continue
+		}
+		if !n.changedAt.After(now.Add(-m.LKGClean)) {
+			n.lkg = n.script
+			n.changedAt = time.Time{}
+			m.Logger.Info("promote lkg", "shader", n.id)
+		}
+	}
+}
+
+// lkgCleanLoop runs the promotion pass on a ticker scaled to LKGClean (never
+// coarser than 1s), retiring when the manager context dies.
+func (m *Manager) lkgCleanLoop() {
+	if m.LKGClean <= 0 {
+		return
+	}
+	t := time.NewTicker(min(m.LKGClean, time.Second))
+	defer t.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-t.C:
+		}
+		m.promoteLKGs(time.Now())
+	}
+}
+
 // Run starts the pump and worker goroutines, then blocks until ctx done.
 func (m *Manager) Run(ctx context.Context) {
 	m.ctx, m.cancel = context.WithCancel(ctx)
 	m.rebuildMailboxes()
 	go m.pump()
+	go m.lkgCleanLoop()
 	m.mu.Lock()
 	for _, n := range m.nodes {
 		if !n.isRoom {
@@ -320,6 +386,7 @@ func (m *Manager) handleError(n *node, msg string) {
 	if n.lkg != "" && n.script != n.lkg {
 		m.Logger.Warn("rollback shader", "shader", n.id)
 		n.script = n.lkg
+		n.changedAt = time.Time{} // LKG is running again; nothing is in flight
 		if n.w != nil {
 			n.w.sendCmd(cmdSetScript)
 		}
@@ -330,9 +397,27 @@ func (m *Manager) onSandboxExit(n *node) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n.setState(StateRestarting)
+	// The process is gone; its sockets died with it. Clear the cached report
+	// so the descriptor doesn't advertise ports nothing is listening on.
+	n.ports.Store(nil)
 	if n.w != nil {
 		n.w.sendCmd(cmdRestart)
 	}
+}
+
+// handleSockets caches a shader's reported socket set from a SOCKETS frame
+// (§7.2, 0x09). The frame type is additive: older orchestrators never see it
+// and are unaffected; the payload is the complete set, so cache-and-replace
+// beats merge bookkeeping. An empty set means the shader holds nothing.
+func (m *Manager) handleSockets(n *node, payload []byte) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ports []PortInfo
+	if err := json.Unmarshal(payload, &ports); err != nil {
+		m.Logger.Warn("bad sockets frame", "shader", n.id, "err", err)
+		return
+	}
+	n.ports.Store(&ports)
 }
 
 // --- topology operations ---
@@ -347,12 +432,17 @@ func (m *Manager) nodeAt(id int64) *node {
 }
 
 // AddShader inserts a shader at the given position and starts its worker.
-func (m *Manager) AddShader(script string, position int, user string) (int64, error) {
+// Only TypeJS shaders can be created through this path; the roomtone is
+// constructed by New and has no API to mint another.
+func (m *Manager) AddShader(typ, script string, position int, user string) (int64, error) {
+	if typ != TypeJS {
+		return 0, fmt.Errorf("unsupported shader type %q (only %q can be created)", typ, TypeJS)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	sid := m.nextID
 	m.nextID++
-	n := newNode(sid, user)
+	n := newNode(sid, typ, user)
 	n.script = script
 	if position < 1 {
 		position = 1
@@ -445,6 +535,9 @@ func (m *Manager) Len() int {
 }
 
 // SetScript updates a shader's script (the previous one becomes its LKG).
+// The new script starts a clean-time probation: after it runs without error
+// for LKGClean it is promoted to LKG (see lkgCleanLoop), so a crash later
+// rolls back to the last *proven* script, not the last edited one.
 func (m *Manager) SetScript(id int64, script string, user string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -456,6 +549,7 @@ func (m *Manager) SetScript(id int64, script string, user string) bool {
 		n.lkg = n.script
 	}
 	n.script = script
+	n.changedAt = time.Now()
 	n.setModified(user)
 	if n.w != nil {
 		n.w.sendCmd(cmdSetScript)

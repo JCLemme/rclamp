@@ -49,49 +49,99 @@ func TestDefaultWarmTemplate(t *testing.T) {
 	}
 }
 
-// TestStateAppliesAllToEveryLight ensures the "all" map is applied to every
-// light that has the channel, and unnamed channels default to 0 (§4.3).
-func TestStateAppliesAllToEveryLight(t *testing.T) {
+// TestMergeAppliesDelta ensures a merge touches only the named lights and
+// channels; everything else keeps its current value (the default template
+// keeps lighting the rest of the room).
+func TestMergeAppliesDelta(t *testing.T) {
 	rt, _ := roomTestRT(t)
-	rt.Set(&Template{All: map[string]uint8{"red": 200, "warm": 128}})
+	rt.Merge(&Template{Lights: map[int]map[string]uint8{1: {"red": 200}}})
 	bl := rt.State(1)
 	byID := map[int]state.LightState{}
 	for _, ls := range bl.Lights {
 		byID[ls.ID] = ls
 	}
-	// BR30 has red+warm.
+	// BR30: red overridden...
 	if got := byID[1].Channels["red"]; got != 200 {
 		t.Fatalf("br30 red = %d, want 200", got)
 	}
-	if got := byID[1].Channels["warm"]; got != 128 {
-		t.Fatalf("br30 warm = %d, want 128", got)
+	// ...every other channel untouched by the delta.
+	if got := byID[1].Channels["warm"]; got != 204 {
+		t.Fatalf("br30 warm = %d, want 204 (untouched by delta)", got)
 	}
 	if got := byID[1].Channels["green"]; got != 0 {
-		t.Fatalf("br30 unnamed green = %d, want 0", got)
+		t.Fatalf("br30 green = %d, want 0", got)
 	}
-	// PAR30 has no red/warm -> all channels off.
-	if got := byID[33].Channels["brightness"]; got != 0 {
-		t.Fatalf("par30 brightness = %d, want 0 (no named channel)", got)
+	// Light 33 not named in the delta at all: default stands.
+	if got := byID[33].Channels["brightness"]; got != 204 {
+		t.Fatalf("par30 brightness = %d, want 204 (light not mentioned)", got)
 	}
 }
 
-// TestPerLightOverrides ensures per-light overrides supersede "all".
-func TestPerLightOverrides(t *testing.T) {
+// TestMergeAddsChannelToExistingLight ensures a merge can add a channel a
+// light does not currently have, leaving the rest intact.
+func TestMergeAddsChannelToExistingLight(t *testing.T) {
 	rt, _ := roomTestRT(t)
-	rt.Set(&Template{
-		All:    map[string]uint8{"red": 10},
-		Lights: map[int]map[string]uint8{33: {"brightness": 255}},
-	})
+	rt.Merge(&Template{Lights: map[int]map[string]uint8{1: {"green": 3}}})
 	bl := rt.State(1)
 	byID := map[int]state.LightState{}
 	for _, ls := range bl.Lights {
 		byID[ls.ID] = ls
 	}
-	if got := byID[1].Channels["red"]; got != 10 {
-		t.Fatalf("br30 red = %d, want 10", got)
+	if got := byID[1].Channels["green"]; got != 3 {
+		t.Fatalf("br30 green = %d, want 3", got)
 	}
-	if got := byID[33].Channels["brightness"]; got != 255 {
-		t.Fatalf("par30 brightness = %d, want 255", got)
+	if got := byID[1].Channels["warm"]; got != 204 {
+		t.Fatalf("br30 warm = %d, want 204", got)
+	}
+}
+
+// TestMergeEmptyIsNoop ensures an empty template (the PUT-body-no-op case)
+// changes nothing — an empty roomtone PUT can never darken the room.
+func TestMergeEmptyIsNoop(t *testing.T) {
+	rt, _ := roomTestRT(t)
+	before := rt.State(1)
+	rt.Merge(&Template{})
+	rt.Merge(nil)
+	after := rt.State(2)
+	equalStates(t, before, after)
+}
+
+// TestMergeCarryOver pins the delta semantics: a value set by one merge
+// persists into the next unless explicitly overridden (the reverse of the old
+// replace-template semantics, where an updated template dropped everything it
+// did not name).
+func TestMergeCarryOver(t *testing.T) {
+	rt, _ := roomTestRT(t)
+	rt.Merge(&Template{Lights: map[int]map[string]uint8{1: {"red": 7}}})
+	rt.Merge(&Template{Lights: map[int]map[string]uint8{1: {"cold": 9}}})
+	bl := rt.State(1)
+	byID := map[int]state.LightState{}
+	for _, ls := range bl.Lights {
+		byID[ls.ID] = ls
+	}
+	if got := byID[1].Channels["red"]; got != 7 {
+		t.Fatalf("br30 red = %d, want 7 (carried over between merges)", got)
+	}
+	if got := byID[1].Channels["cold"]; got != 9 {
+		t.Fatalf("br30 cold = %d, want 9", got)
+	}
+}
+
+// TestMergeIsolation ensures mutating the caller's template after Merge, or
+// the snapshot returned by Get, never affects the stored template.
+func TestMergeIsolation(t *testing.T) {
+	rt, _ := roomTestRT(t)
+	tpl := &Template{Lights: map[int]map[string]uint8{1: {"red": 1}}}
+	rt.Merge(tpl)
+	tpl.Lights[1]["red"] = 99 // callers cannot mutate through the stored map
+	snap := rt.Get()
+	if got := snap.Lights[1]["red"]; got != 1 {
+		t.Fatalf("stored red = %d after caller mutation, want 1", got)
+	}
+	// And the caller cannot mutate the returned snapshot.
+	snap.Lights[1]["red"] = 55
+	if got := rt.Get().Lights[1]["red"]; got != 1 {
+		t.Fatalf("template mutated via snapshot: red = %d", got)
 	}
 }
 
@@ -105,42 +155,25 @@ func TestSetStampsInitialTime(t *testing.T) {
 	}
 }
 
-// TestSetIsolation ensures mutating the caller's template after Set does not
-// affect the stored template (deep copy on Set and Get, §room pointer swap).
-func TestSetIsolation(t *testing.T) {
-	rt, _ := roomTestRT(t)
-	tpl := &Template{All: map[string]uint8{"red": 1}, Lights: map[int]map[string]uint8{}}
-	rt.Set(tpl)
-	tpl.All["red"] = 99 // callers cannot mutate through the stored map
-	snap := rt.Get()
-	if got := snap.All["red"]; got != 1 {
-		t.Fatalf("stored red = %d after caller mutation, want 1", got)
+// equalStates compares two states value-for-value.
+func equalStates(t *testing.T, a, b *state.State) {
+	t.Helper()
+	if len(a.Lights) != len(b.Lights) {
+		t.Fatalf("light count %d != %d", len(a.Lights), len(b.Lights))
 	}
-	// And the caller cannot mutate the returned snapshot.
-	snap.All["red"] = 55
-	if got := rt.Get().All["red"]; got != 1 {
-		t.Fatalf("template mutated via snapshot: red = %d", got)
+	byID := map[int]map[string]uint8{}
+	for _, ls := range b.Lights {
+		byID[ls.ID] = ls.Channels
 	}
-}
-
-// TestTemplateCompleteNotDelta ensures unknown light channels the template does
-// not name are 0 in the per-tick state — the template is complete, not a delta.
-func TestTemplateCompleteNotDelta(t *testing.T) {
-	rt, _ := roomTestRT(t)
-	rt.Set(&Template{All: map[string]uint8{"red": 7}})
-	first := rt.State(1)
-	// A second template that drops red: the next state must NOT carry red over.
-	rt.Set(&Template{All: map[string]uint8{"cold": 9}})
-	second := rt.State(2)
-	byID := map[int]state.LightState{}
-	for _, ls := range second.Lights {
-		byID[ls.ID] = ls
+	for _, ls := range a.Lights {
+		other, ok := byID[ls.ID]
+		if !ok {
+			t.Fatalf("light %d missing from second state", ls.ID)
+		}
+		for k, v := range ls.Channels {
+			if other[k] != v {
+				t.Fatalf("light %d channel %s = %d, want %d", ls.ID, k, other[k], v)
+			}
+		}
 	}
-	if got := byID[1].Channels["red"]; got != 0 {
-		t.Fatalf("red carried over between templates = %d, want 0 (no implicit carry-over)", got)
-	}
-	if got := byID[1].Channels["cold"]; got != 9 {
-		t.Fatalf("cold = %d, want 9", got)
-	}
-	_ = first
 }

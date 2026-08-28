@@ -28,6 +28,7 @@ type Server struct {
 	mgr          *scene.Manager
 	cfg          *state.Config
 	verifier     auth.Verifier
+	store        *auth.TokenStore
 	ws           *sink.WebSocketSink
 	logger       *slog.Logger
 	audit        io.Writer
@@ -72,15 +73,20 @@ func WithDryRun() Option {
 	return func(s *Server) { s.dryRun = true }
 }
 
-func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, ws *sink.WebSocketSink, logger *slog.Logger, sandboxBin string, prelude func() string, audit io.Writer, allowOrigins []string, opts ...Option) *Server {
+func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, store *auth.TokenStore, ws *sink.WebSocketSink, logger *slog.Logger, sandboxBin string, prelude func() string, audit io.Writer, allowOrigins []string, opts ...Option) *Server {
 	s := &Server{
-		mgr: mgr, cfg: cfg, verifier: verifier, ws: ws, logger: logger,
+		mgr: mgr, cfg: cfg, verifier: verifier, store: store, ws: ws, logger: logger,
 		audit: audit, sandboxBin: sandboxBin, prelude: prelude,
 		allowOrigins: allowOrigins,
 	}
 	for _, o := range opts {
 		o(s)
 	}
+	// The websocket origin policy is the same allowlist/permisive closure that
+	// gates CORS, installed once: allowOrigins never changes at runtime, and a
+	// per-request write to the shared upgrader would race concurrent
+	// handshakes.
+	ws.SetCheckOrigin(func(r *http.Request) bool { return s.allowedOrigin(r) != "" })
 	return s
 }
 
@@ -111,6 +117,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/shader/{id}/position", s.authenticate(s.moveShader))
 	mux.HandleFunc("POST /v1/shader/{id}/muted", s.authenticate(s.setMuted))
 	mux.HandleFunc("GET /v1/lights", s.authenticate(s.getLights))
+	mux.HandleFunc("GET /v1/tokens", s.authenticate(s.requireMint(s.listTokens)))
+	mux.HandleFunc("POST /v1/tokens", s.authenticate(s.requireMint(s.mintToken)))
+	mux.HandleFunc("DELETE /v1/tokens/{id}", s.authenticate(s.requireMint(s.revokeToken)))
 	mux.HandleFunc("GET /v1/scene/ws", s.authenticateWS(s.wsHandler))
 	mux.HandleFunc("GET /v1/scene/health", s.authenticate(s.getHealth))
 	return s.cors(mux)
@@ -207,20 +216,30 @@ func bearerToken(r *http.Request) string {
 	return ""
 }
 
+// wsHandler upgrades the websocket connection. The origin policy is installed
+// once at New (same closure that gates CORS, M10.2) — a per-request write to
+// the shared upgrader would race concurrent handshakes.
 func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 	fullJSON := r.URL.Query().Get("full") == "json"
 	if id, ok := identityFrom(r.Context()); ok {
-		s.logger.Info("ws connecting", "user", id.Name)
+		s.logger.Info("ws connecting", "user", id.Name())
 	}
-	s.ws.SetCheckOrigin(func(r *http.Request) bool { return s.allowedOrigin(r) != "" })
 	s.ws.HandleUpgrade(w, r, fullJSON)
 }
 
 // auditLine emits one JSON line per mutating request (§11).
 func (s *Server) auditLine(id auth.Identity, action string, extra map[string]any) record {
-	rec := record{Ts: time.Now().UTC().Format(time.RFC3339), User: id.Name + " (" + id.Provider + ")", Action: action}
+	user := id.Name()
+	if id.TokenID() != "" {
+		user = fmt.Sprintf("%s (token %s)", id.Name(), id.TokenID())
+	}
+	rec := record{Ts: time.Now().UTC().Format(time.RFC3339), User: user, Action: action}
 	for k, v := range extra {
 		switch k {
+		case "token_id":
+			rec.TokenID = fmt.Sprint(v)
+		case "target":
+			rec.TargetName = fmt.Sprint(v)
 		case "shader_id":
 			switch t := v.(type) {
 			case int64:
@@ -244,10 +263,12 @@ func (s *Server) auditLine(id auth.Identity, action string, extra map[string]any
 }
 
 type record struct {
-	Ts       string `json:"ts"`
-	User     string `json:"user"`
-	Action   string `json:"action"`
-	ShaderID int64  `json:"shader_id,omitempty"`
-	From     string `json:"from,omitempty"`
-	To       string `json:"to,omitempty"`
+	Ts         string `json:"ts"`
+	User       string `json:"user"`
+	Action     string `json:"action"`
+	ShaderID   int64  `json:"shader_id,omitempty"`
+	From       string `json:"from,omitempty"`
+	To         string `json:"to,omitempty"`
+	TokenID    string `json:"token_id,omitempty"`
+	TargetName string `json:"target,omitempty"`
 }

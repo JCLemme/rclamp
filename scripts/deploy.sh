@@ -117,7 +117,7 @@ fi
 # 3) ship config + binaries
 # ---------------------------------------------------------------------------
 log "shipping config -> $PI_ETC"
-for f in lights.json radios.json prelude.js; do
+for f in lights.json radios.json prelude.js auth.json; do
 	[[ -f "$STAGING_DIR/$f" ]] || die "missing staged config: $STAGING_DIR/$f"
 	pi_cp "$STAGING_DIR/$f" "$PI_SSH_USER@$PI_HOST:/tmp/$f"
 	pi_remote "install -o root -g root -m 0644 /tmp/$f $PI_ETC/$f"
@@ -132,6 +132,22 @@ if ! pi_ssh "test -s $PI_ETC/service_tokens.json"; then
 	pi_remote "install -o root -g root -m 0600 /tmp/svc.tokens $PI_ETC/service_tokens.json"
 else
 	log "    keeping existing service_tokens.json on the Pi ($PI_ETC/service_tokens.json)"
+fi
+
+# token.key is the registry signing key, minted on THIS machine by
+# scripts/convert-tokens.sh: the seeded registry above is integrity-signed
+# with it, so the Pi must hold the same key. Like the registry it is only
+# installed when the Pi has none (first deployment / fresh root). The
+# plaintext tokens themselves NEVER leave this machine — the Pi holds only
+# the hash registry (and this key, which it needs to verify).
+if ! pi_ssh "test -s $PI_ETC/token.key"; then
+	KEY_SRC="$BACKEND_DIR/config/dev/token.key"
+	[[ -f "$KEY_SRC" ]] || die "missing local signing key: $KEY_SRC (run scripts/convert-tokens.sh first)"
+	log "    seeding token.key (no key present yet)"
+	pi_cp "$KEY_SRC" "$PI_SSH_USER@$PI_HOST:/tmp/token.key"
+	pi_remote "install -o root -g $APP_GROUP -m 0640 /tmp/token.key $PI_ETC/token.key"
+else
+	log "    keeping existing token.key on the Pi ($PI_ETC/token.key)"
 fi
 
 if [[ "${PI_BINARIES_DONE:-0}" != 1 ]]; then

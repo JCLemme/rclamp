@@ -53,5 +53,7 @@ env/
 # ---- Runtime / local dev artifacts ----
 audit.log
 service_tokens.json
+token.key
+tokens.secrets
 # Soak test temp (disk-backed; the sandbox churn would exhaust /tmp)
 .soak-tmp/

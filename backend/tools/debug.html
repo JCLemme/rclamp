@@ -49,6 +49,8 @@
          font-size: 11px; box-shadow: 0 4px 12px rgba(0,0,0,.6); white-space: nowrap; text-align: left; }
   .lamp:hover .tip { display: block; }
   .stream { max-height: 480px; overflow-y: auto; }
+  .room-group { border: 1px solid #2a3342; border-radius: 6px; padding: 8px 10px; margin: 8px 0; max-width: 470px; }
+  .room-group-label { font-weight: 600; color: #8893a3; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
   .room-slider { display: flex; align-items: center; gap: 10px; max-width: 430px; padding: 5px 0; }
   .room-slider label { width: 84px; text-transform: capitalize; }
   .room-slider input[type=range] { flex: 1; accent-color: #6aa2ff; cursor: pointer; }
@@ -82,7 +84,7 @@
 
 <section>
   <h2>Roomtone (shader 0)</h2>
-  <div class="hint">Tune the room-wide template; every light picks up each channel it has.</div>
+  <div class="hint">Per-light roomtone: move a slider, Apply merges it into the running template — only what you change moves.</div>
   <div id="roombox">
     <div id="roomSliders"></div>
     <button id="setroom">Apply roomtone</button>
@@ -93,7 +95,7 @@
 <section>
   <h2>Scene</h2>
   <table><thead><tr>
-    <th>ID</th><th>Pos</th><th>State</th><th>Muted</th><th>Script</th><th>Author</th><th>Actions</th>
+    <th>ID</th><th>Type</th><th>Pos</th><th>State</th><th>Muted</th><th>Script</th><th>Author</th><th>Actions</th>
   </tr></thead><tbody id="sceneBody"></tbody></table>
 </section>
 
@@ -255,32 +257,43 @@ function renderPreview(lights) {
 }
 
 function renderRoomForm() {
-  const names = {};
-  Object.keys(lightsById).forEach(function (id) {
-    lightsById[id].channels.forEach(function (c) { names[c.name] = true; });
-  });
   const box = $("roomSliders");
   box.innerHTML = "";
-  Object.keys(names).sort().forEach(function (n) {
-    const row = document.createElement("div");
-    row.className = "room-slider";
-    const lab = document.createElement("label");
-    lab.textContent = n;
-    const input = document.createElement("input");
-    input.type = "range"; input.min = 0; input.max = 255;
-    input.dataset.rt = n;
-    const def = (n === "cold" || n === "warm") ? 255 : 0;
-    input.value = def;
-    const val = document.createElement("span");
-    val.className = "val"; val.textContent = def;
-    input.addEventListener("input", function () { val.textContent = input.value; });
-    row.appendChild(lab); row.appendChild(input); row.appendChild(val);
-    box.appendChild(row);
+  Object.keys(lightsById).forEach(function (id) {
+    const l = lightsById[id];
+    const group = document.createElement("div");
+    group.className = "room-group";
+    const lab = document.createElement("div");
+    lab.className = "room-group-label";
+    lab.textContent = "Light " + id;
+    group.appendChild(lab);
+    l.channels.forEach(function (c) {
+      const row = document.createElement("div");
+      row.className = "room-slider";
+      const clab = document.createElement("label");
+      clab.textContent = c.name;
+      const input = document.createElement("input");
+      input.type = "range"; input.min = 0; input.max = 255;
+      input.dataset.light = id; input.dataset.chan = c.name;
+      input.value = 0;
+      const val = document.createElement("span");
+      val.className = "val"; val.textContent = "0";
+      input.addEventListener("input", function () { val.textContent = input.value; });
+      row.appendChild(clab); row.appendChild(input); row.appendChild(val);
+      group.appendChild(row);
+    });
+    box.appendChild(group);
   });
+  // Apply PUTs the whole slider map; the server merges it into the running
+  // template (lights/channels with unchanged values are idempotent re-sets).
   $("setroom").onclick = function () {
-    const all = {};
-    document.querySelectorAll("[data-rt]").forEach(function (i) { all[i.dataset.rt] = +i.value || 0; });
-    api("/v1/shader/0", { method: "PUT", body: { all: all } })
+    const lights = {};
+    document.querySelectorAll("[data-light]").forEach(function (i) {
+      const id = i.dataset.light;
+      if (!lights[id]) lights[id] = {};
+      lights[id][i.dataset.chan] = +i.value || 0;
+    });
+    api("/v1/shader/0", { method: "PUT", body: { lights: lights } })
       .then(loadAll)
       .catch(function (e) { setErr("roomerr", e.message); });
   };
@@ -295,11 +308,12 @@ function fillRoomtone() {
   // template arrives as an object (json.RawMessage); tolerate a string too.
   let tpl = node.template;
   if (typeof tpl === "string") { try { tpl = JSON.parse(tpl); } catch (e) { return; } }
-  const all = (tpl && tpl.all) || null;
-  if (!all) return;
-  document.querySelectorAll("[data-rt]").forEach(function (input) {
-    if (typeof all[input.dataset.rt] === "number") {
-      input.value = all[input.dataset.rt];
+  const lights = (tpl && tpl.lights) || null;
+  if (!lights) return;
+  document.querySelectorAll("[data-light]").forEach(function (input) {
+    const lv = lights[input.dataset.light];
+    if (lv && typeof lv[input.dataset.chan] === "number") {
+      input.value = lv[input.dataset.chan];
       input.dispatchEvent(new Event("input"));
     }
   });
@@ -313,7 +327,7 @@ function renderScene() {
     const isRoom = d.id === 0;
     tr.dataset.id = String(d.id);
     tr.innerHTML =
-      "<td>" + d.id + "</td><td>" + d.position + "</td>" +
+      "<td>" + d.id + "</td><td>" + esc(d.type || (isRoom ? "roomtone" : "js")) + "</td><td>" + d.position + "</td>" +
       '<td class="state ' + d.state + '">' + d.state + "</td>" +
       '<td><span class="' + (d.muted ? 'muted">muted' : '">-') + "</span></td>" +
       "<td>" + (isRoom ? "&lt;roomtone template&gt;" : esc(d.script.slice(0, 60) + (d.script.length > 60 ? "…" : ""))) + "</td>" +
@@ -468,7 +482,7 @@ $("newShader").onclick = function () {
   } else {
     const rawPos = $("newPos").value.trim() || "bottom";
     const pos = (rawPos === "top" || rawPos === "bottom") ? rawPos : Number(rawPos);
-    api("/v1/scene/shader", { method: "POST", body: { script: script, position: pos } })
+    api("/v1/scene/shader", { method: "POST", body: { type: "js", script: script, position: pos } })
       .then(function () { resetEditor(); return loadAll(); })
       .catch(onErr);
   }
@@ -579,7 +593,7 @@ const DEMOS = [
     if (!d) return;
     delete $("newScript").dataset.id;
     $("newShader").textContent = "Create shader";
-    api("/v1/scene/shader", { method: "POST", body: { script: d.script, position: "bottom" } })
+    api("/v1/scene/shader", { method: "POST", body: { type: "js", script: d.script, position: "bottom" } })
       .then(loadAll)
       .then(function () { setStatus("sent demo: " + d.name, "ok"); })
       .catch(function (e) { setErr("demoErr", e.message); });

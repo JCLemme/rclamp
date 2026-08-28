@@ -41,13 +41,16 @@ func run(args []string) error {
 	fs := flag.NewFlagSet("arclamp", flag.ExitOnError)
 	configPath := fs.String("config", "lights.json", "lights config file")
 	tokensPath := fs.String("tokens", "service_tokens.json", "service token registry")
+	tokenKey := fs.String("token-key", "token.key", "token registry signing key (root-owned; boot error if missing)")
 	preludePath := fs.String("prelude", "prelude.js", "prelude JS injected into shaders")
+	preludeURLPath := fs.String("prelude-url", "prelude-url.js", "JS prepended after the prelude (URL/URLSearchParams polyfill); empty file = skipped")
 	sandboxBin := fs.String("sandbox", "sandbox", "sandbox binary path")
 	addr := fs.String("addr", ":8080", "HTTP listen address")
 	devToken := fs.String("dev-token", "", "in-memory dev token escape hatch")
 	dryRun := fs.Bool("dry-run", false, "simulation only: log states; no ws sink, no radio broadcast")
 	radiosPath := fs.String("radios", "radios.json", "radio deployment config")
 	auditPath := fs.String("audit", "audit.log", "audit log path (empty = stdout)")
+	authPath := fs.String("auth", "", "auth config (CORS allowlist); missing = permissive")
 	fs.Parse(args)
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -57,18 +60,28 @@ func run(args []string) error {
 		return fmt.Errorf("config: %w", err)
 	}
 	configRaw, _ := os.ReadFile(*configPath)
-	svc, err := auth.NewServiceProvider(*tokensPath)
+	authCfg, err := auth.LoadFile(*authPath)
+	if err != nil {
+		return fmt.Errorf("auth: %w", err)
+	}
+	// Service tokens are the credential source (§3.2): an in-memory registry
+	// keyed by sha256, each entry integrity-signed with the external key so
+	// claim edits without the key fail closed. The store verifies and
+	// mints/revokes (in-process persistence, no SIGHUP needed for API minting).
+	store, err := auth.NewTokenStore(*tokensPath, *tokenKey)
 	if err != nil {
 		return fmt.Errorf("tokens: %w", err)
 	}
-	verifiers := auth.Any{svc}
+	verifiers := auth.Any{store}
 	if *devToken != "" {
 		verifiers = append(verifiers, &auth.DevProvider{Name: "dev", Token: *devToken})
 	}
 	var verifier auth.Verifier = verifiers
 
+	// The prelude string is the composed prelude + optional URL/URLSearchParams
+	// bundle (prelude-url.js), both re-read together on SIGHUP. §5.6.
 	var preludeMu sync.RWMutex
-	prelude := loadPrelude(*preludePath)
+	prelude := loadPrelude(*preludePath) + "\n" + loadPrelude(*preludeURLPath)
 	preludeSrc := func() string {
 		preludeMu.RLock()
 		defer preludeMu.RUnlock()
@@ -77,15 +90,16 @@ func run(args []string) error {
 
 	mgr := scene.New(cfg, configRaw, *sandboxBin, preludeSrc, logger)
 
-	// Sinks. Log always. Dry-run stream serves a ws stream of real STATE frames but no
-	// radio implementation is built (§6.4, §10); LogTransmitter prints the
-	// colour bytes. Live mode adds the RadioSink over the broadcast driver
-	// (replacing the byte-typed Transmitter seam in the colour path).
-	mgr.RegisterSink(sink.NewLogSink(os.Stdout))
+	// Sinks. The WS stream is the product surface; the LogSink full-scene JSON
+	// dump is a dry-run diagnostic only — live mode already serves the same
+	// states on demand over WS, and a 100 Hz dump into journald would cost
+	// real hot-path work for nothing. Dry-run builds no radio implementation
+	// (§6.4, §10); LogTransmitter prints the colour bytes instead.
 	wsSink := sink.NewWebSocketSink(mgr.Layout(), logger)
 	mgr.RegisterSink(wsSink)
 	var orch *broadcast.Broadcaster
 	if *dryRun {
+		mgr.RegisterSink(sink.NewLogSink(os.Stdout))
 		mgr.RegisterSink(sink.NewTransmitterSink(&sink.LogTransmitter{W: os.Stdout}, logger))
 	} else {
 		rcfg, err := radios.Load(*radiosPath)
@@ -115,11 +129,11 @@ func run(args []string) error {
 	signal.Notify(hup, syscall.SIGHUP)
 	go func() {
 		for range hup {
-			if err := svc.Reload(); err != nil {
+			if err := store.Reload(); err != nil {
 				logger.Error("reload tokens", "err", err)
 			}
 			preludeMu.Lock()
-			prelude = loadPrelude(*preludePath)
+			prelude = loadPrelude(*preludePath) + "\n" + loadPrelude(*preludeURLPath)
 			preludeMu.Unlock()
 			mgr.RestartAll() // sandboxes restart so every shader sees the new prelude (§5.6)
 			logger.Info("reloaded service tokens and prelude")
@@ -152,7 +166,7 @@ func run(args []string) error {
 			return out
 		}))
 	}
-	srv := api.New(mgr, cfg, verifier, wsSink, logger, *sandboxBin, preludeSrc, auditOut, cfg.CorsAllowedOrigins, opts...)
+	srv := api.New(mgr, cfg, verifier, store, wsSink, logger, *sandboxBin, preludeSrc, auditOut, authCfg.CorsAllowedOrigins, opts...)
 	httpSrv := &http.Server{Addr: *addr, Handler: srv.Handler()}
 	go func() {
 		logger.Info("listening", "addr", *addr)

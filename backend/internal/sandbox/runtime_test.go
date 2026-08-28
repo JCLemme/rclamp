@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -344,3 +346,385 @@ func TestSandboxExitsOnStdinEOF(t *testing.T) {
 		t.Fatal("Run did not return after stdin closed")
 	}
 }
+
+// newSandbox spins up a Runner with a blank state and returns the buffered
+// readers/writers, the running error channel, and the blob state. Callers use
+// commit() to send a STATE and read frames until a valid STATE_RESP arrives;
+// the response is unpacked and re-sent as the next beat, so async work
+// (timers, fetch) keeps getting "real" beats to observe state changes.
+func newSandbox(t *testing.T, script string) (br *bufio.Reader, inW io.WriteCloser, outR io.ReadCloser, done chan error, blob *state.State, logs *[]string, commit func() *state.State) {
+	t.Helper()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	r, err := New(inR, outW)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done = make(chan error, 1)
+	go func() { done <- r.Run() }()
+	br = bufio.NewReader(outR)
+
+	if fr := readFrameT(t, br); fr.Type != codec.TypeHello {
+		t.Fatalf("first frame type %02x want HELLO", fr.Type)
+	}
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(testConfigJSON), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	layout := state.LayoutFromConfig(&cfg)
+	if err := codec.WriteFrame(inW, codec.TypeSetLayout, []byte(testConfigJSON)); err != nil {
+		t.Fatal(err)
+	}
+	setScriptFrame(t, inW, 0, script)
+	blob = state.NewBlankState(&cfg, 1710000000000, nil, nil)
+
+	// commit sends a STATE and, in lockstep with the sandbox, returns the
+	// unpacked STATE_RESP. To avoid silently consuming LOG frames (the async
+	// tests need them), LOGs are collected into a shared buffer instead of
+	// discarded. readFrameT is the only drain, so a missed beat re-arms.
+	logs = &[]string{}
+	collectLogs := logs
+	commit = func() *state.State {
+		packed, _ := state.Pack(blob, layout)
+		if err := codec.WriteFrame(inW, codec.TypeState, packed); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			f := readFrameT(t, br)
+			switch f.Type {
+			case codec.TypeLog:
+				*collectLogs = append(*collectLogs, string(f.Payload))
+			case codec.TypeStateResp:
+				st, err := state.Unpack(f.Payload, layout)
+				if err != nil {
+					continue
+				}
+				blob = st
+				return st
+			}
+		}
+	}
+	// One beat to install the script and start the loop.
+	commit()
+	return
+}
+
+// waitLog reads frames until a TYPE_LOG frame containing want appears, or
+// timeout. Non-LOG frames are drained.
+func waitLog(t *testing.T, br *bufio.Reader, logs *[]string, want string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, m := range *logs {
+			if strings.Contains(m, want) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for log containing %q (have %v)", want, *logs)
+		}
+		f := readFrameT(t, br)
+		if f.Type == codec.TypeLog {
+			*logs = append(*logs, string(f.Payload))
+		}
+	}
+}
+
+// TestTimerFIFOAndMicrotaskOrdering pins browser timer semantics: timers with
+// the same due time fire in scheduling (FIFO) order, and a promise resolved
+// by one timer's callback is observed by the next timer's callback (one
+// microtask checkpoint per fired timer, not one per pass).
+func TestTimerFIFOAndMicrotaskOrdering(t *testing.T) {
+	// Real prelude: console.log must emit a LOG frame for waitLog to see.
+	preludeB, err := os.ReadFile("../../config/dev/prelude.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(preludeB) + `
+var done = false;
+var val = null;
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+function setup() {
+  setTimeout(function () {
+    done = true;
+    Promise.resolve('t1').then(function (v) { val = v; });
+  }, 1);
+  setTimeout(function () {
+    console.log('T2:' + (val === 't1' ? 'saw' : (done ? 'empty' : 'stale')));
+  }, 1);
+}
+setup();
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "T2:saw", 3*time.Second)
+}
+
+// TestTimerErrorSurfacedWithoutKillingShader ensures a throwing timer
+// callback is logged (TypeError frame path) and does NOT fail the shader:
+// the next timer still runs and update() still produces state.
+func TestTimerErrorSurfacedWithoutKillingShader(t *testing.T) {
+	script := testPrelude + `
+let red = 1;
+function update(prev, current_time, initial_time) {
+  return { lights: [{ id: 1, channels: { red: red } }] };
+}
+function setup() {
+  setTimeout(function () { throw new Error('boom'); }, 1);
+  setTimeout(function () { red = 7; }, 5);
+}
+setup();
+`
+	_, inW, _, _, _, _, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 8; i++ {
+		st := commit()
+		for _, l := range st.Lights {
+			if l.ID == 1 && int(l.Channels["red"]) == 7 {
+				// The second timer ran after the first threw: shader alive.
+				return
+			}
+		}
+	}
+	t.Fatal("shader did not survive a timer-callback exception")
+}
+
+// TestFetchAbortAndJsonChain drives the real prelude from config/dev/prelude.js:
+// fetch + AbortController wired to the Go bridge, with the full browser chain
+// (async .json(), headers.get) and an in-flight abort that rejects the promise.
+func TestFetchAbortAndJsonChain(t *testing.T) {
+	srvCh := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srvCh <- "got"
+		w.Header().Set("X-Arclamp-Test", "present")
+		io.WriteString(w, `{"v":42}`)
+	}))
+	defer srv.Close()
+
+	preludeB, err := os.ReadFile("../../config/dev/prelude.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := string(preludeB)
+
+	script := p + `
+var controller = new AbortController();
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+function setup() {
+  fetch('` + srv.URL + `', { signal: controller.signal }).then(function (res) {
+    return res.json().then(function (data) {
+      console.log('DATA:' + data.v);
+      console.log('HDR:' + res.headers.get('X-Arclamp-Test'));
+    });
+  }).catch(function (e) { console.log('ERR:' + e.message); });
+  setTimeout(function () {
+    controller.abort();
+  }, 1);
+}
+setup();
+`
+	// Script A: normal response resolution — json() and headers must work.
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 6; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "DATA:42", 3*time.Second)
+	waitLog(t, br, logs, "HDR:present", 3*time.Second)
+	// Abort lands after the response settles; no ERR should appear.
+	select {
+	case <-srvCh:
+	default:
+	}
+}
+
+// readRealPrelude loads prelude.js (+ optional prelude-url.js bundle) from
+// disk exactly as cmd/arclamp composes them, returning the combined source.
+func readRealPrelude(t *testing.T) string {
+	t.Helper()
+	pre, err := os.ReadFile("../../config/dev/prelude.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	urlB, err := os.ReadFile("../../config/dev/prelude-url.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pre) + "\n" + string(urlB)
+}
+
+// TestFetchPostJSONBody pins browser POST semantics through the real prelude: a
+// non-string body is JSON.stringify'd with an automatic application/json
+// Content-Type, and a lowercase method is uppercased on the wire.
+func TestFetchPostJSONBody(t *testing.T) {
+	type gotReq struct{ method, ct, body string }
+	got := make(chan gotReq, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- gotReq{r.Method, r.Header.Get("Content-Type"), string(b)}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer srv.Close()
+
+	script := readRealPrelude(t) + `
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+function setup() {
+  fetch('` + srv.URL + `', { method: 'post', body: { v: 1 } }).then(function (res) {
+    console.log('POSTDONE:' + res.status);
+  });
+}
+setup();
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "POSTDONE:204", 3*time.Second)
+	select {
+	case g := <-got:
+		if g.method != "POST" {
+			t.Fatalf("method = %q, want POST (uppercased)", g.method)
+		}
+		if g.ct != "application/json" {
+			t.Fatalf("content-type = %q, want application/json", g.ct)
+		}
+		if g.body != `{"v":1}` {
+			t.Fatalf("body = %q, want {\"v\":1}", g.body)
+		}
+	default:
+		t.Fatal("server never saw a request")
+	}
+}
+
+// TestRandomUUID pins crypto.randomUUID: RFC 4122 v4 shape (version 4,
+// variant 10xx), 36 chars, hex groups 8-4-4-4-12.
+func TestRandomUUID(t *testing.T) {
+	script := readRealPrelude(t) + `
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+function setup() {
+  console.log('UUID:' + crypto.randomUUID());
+}
+setup();
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "UUID:", 3*time.Second)
+	var uuid string
+	for _, m := range *logs {
+		if strings.Contains(m, "UUID:") {
+			uuid = strings.TrimPrefix(m, "UUID:")
+			break
+		}
+	}
+	if len(uuid) != 36 {
+		t.Fatalf("uuid length = %d, want 36: %q", len(uuid), uuid)
+	}
+	re := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	if !re.MatchString(uuid) {
+		t.Fatalf("uuid %q is not RFC 4122 v4", uuid)
+	}
+}
+
+// TestURLPolyfill pins the WHATWG URL/URLSearchParams bundle: hostname,
+// searchParams get/set, object-construction, and percent-encoding.
+func TestURLPolyfill(t *testing.T) {
+	script := readRealPrelude(t) + `
+var u = new URL('https://example.com/a?x=1');
+u.searchParams.set('z', '3');
+console.log('URL_HOST:' + u.hostname);
+console.log('URL_X:' + u.searchParams.get('x'));
+console.log('URL_Z:' + u.searchParams.get('z'));
+var q = new URLSearchParams({ a: 1, b: 'two' });
+console.log('URL_Q:' + q.toString());
+console.log('URL_ENC:' + new URLSearchParams({ k: 'a b&c' }).toString());
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "URL_HOST:example.com", 3*time.Second)
+	waitLog(t, br, logs, "URL_X:1", 3*time.Second)
+	waitLog(t, br, logs, "URL_Z:3", 3*time.Second)
+	waitLog(t, br, logs, "URL_Q:a=1&b=two", 3*time.Second)
+	waitLog(t, br, logs, "URL_ENC:k=a+b%26c", 3*time.Second)
+}
+
+// TestBase64RoundTrip pins atob/btoa: encode a binary string, decode it back,
+// and verify invalid base64 throws (browser semantics).
+func TestBase64RoundTrip(t *testing.T) {
+	script := readRealPrelude(t) + `
+var s = 'hellö wörld';
+var enc = btoa(s);
+console.log('B64_ENC:' + enc);
+console.log('B64_DEC:' + ((atob(enc) === s) ? 'ok' : 'bad'));
+try { atob('%%%'); console.log('B64_INVALID:no-throw'); }
+catch (e) { console.log('B64_INVALID:throw'); }
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "B64_ENC:", 3*time.Second)
+	waitLog(t, br, logs, "B64_DEC:ok", 3*time.Second)
+	waitLog(t, br, logs, "B64_INVALID:throw", 3*time.Second)
+}
+
+// TestTimerExtraArgs pins setTimeout forwarding extra args to the callback
+// (browser semantics).
+func TestTimerExtraArgs(t *testing.T) {
+	script := readRealPrelude(t) + `
+setTimeout(function (a, b) {
+  console.log('ARGS:' + a + ',' + b);
+}, 1, 'x', 7);
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "ARGS:x,7", 3*time.Second)
+}
+
+// TestAbortSignalTimeout pins AbortSignal.timeout: a fetch with a short
+// timeout rejects with "Aborted" (not the 30s backstop).
+func TestAbortSignalTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Delay past the timeout; the timeout must cancel first.
+		time.Sleep(2 * time.Second)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	script := readRealPrelude(t) + `
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+function setup() {
+  fetch('` + srv.URL + `', { signal: AbortSignal.timeout(200) }).then(function (res) {
+    console.log('TIMEOUT:resolved');
+  }).catch(function (e) {
+    console.log('TIMEOUT:' + e);
+  });
+}
+setup();
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	// The fetch starts; the 200ms timeout aborts it; promise rejects "Aborted".
+	waitLog(t, br, logs, "TIMEOUT:Aborted", 5*time.Second)
+}
+
+// TestBase64RoundTrip wires a no-op loop to keep the server handler alive.

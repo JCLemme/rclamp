@@ -16,20 +16,24 @@ func (f fakeVer) Verify(ctx context.Context, token string) (Identity, error) {
 	return f.id, f.err
 }
 
+func ident(name string) Identity {
+	return Identity{Profile: ServiceEntry{Name: name, Tag: name}}
+}
+
 var errOutage = errors.New("provider outage")
 
 // TestAnyFirstAccept returns the first provider that accepts.
 func TestAnyFirstAccept(t *testing.T) {
 	a := Any{
-		fakeVer{id: Identity{Name: "a"}, err: nil},
-		fakeVer{id: Identity{Name: "b"}, err: nil},
+		fakeVer{id: ident("a"), err: nil},
+		fakeVer{id: ident("b"), err: nil},
 	}
 	id, err := a.Verify(context.Background(), "t")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id.Name != "a" {
-		t.Fatalf("accepted %q, want first 'a'", id.Name)
+	if id.Name() != "a" {
+		t.Fatalf("accepted %q, want first 'a'", id.Name())
 	}
 }
 
@@ -37,14 +41,14 @@ func TestAnyFirstAccept(t *testing.T) {
 func TestAnySkipsUnknown(t *testing.T) {
 	a := Any{
 		fakeVer{err: ErrUnknown},
-		fakeVer{id: Identity{Name: "b"}},
+		fakeVer{id: ident("b")},
 	}
 	id, err := a.Verify(context.Background(), "t")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if id.Name != "b" {
-		t.Fatalf("accepted %q, want 'b'", id.Name)
+	if id.Name() != "b" {
+		t.Fatalf("accepted %q, want 'b'", id.Name())
 	}
 }
 

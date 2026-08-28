@@ -32,7 +32,7 @@ func sceneTestManager(t *testing.T) *Manager {
 func TestHealthReportUptime(t *testing.T) {
 	m := sceneTestManager(t)
 	m.mu.Lock()
-	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.nodes = append(m.nodes, newNode(7, TypeJS, "u"))
 	m.boxes = append(m.boxes, &Mailbox{})
 	m.nodes[1].uptime.Store(42)
 	m.mu.Unlock()
@@ -52,7 +52,7 @@ func TestHealthReportUptime(t *testing.T) {
 func TestRoomTickBridgesRestarting(t *testing.T) {
 	m := sceneTestManager(t)
 	m.mu.Lock()
-	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.nodes = append(m.nodes, newNode(7, TypeJS, "u"))
 	m.boxes = append(m.boxes, &Mailbox{})
 	m.rebuildMailboxesLocked()
 	m.nodes[1].setState(StateRestarting)
@@ -78,10 +78,10 @@ func TestRoomTickBridgesRestarting(t *testing.T) {
 // recorded).
 func TestMoveShaderReportsPositions(t *testing.T) {
 	m := sceneTestManager(t)
-	if _, err := m.AddShader("s1", 1, "u"); err != nil {
+	if _, err := m.AddShader("js", "s1", 1, "u"); err != nil {
 		t.Fatal(err)
 	}
-	id2, err := m.AddShader("s2", 1, "u")
+	id2, err := m.AddShader("js", "s2", 1, "u")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,11 +105,11 @@ func TestAddShaderAppends(t *testing.T) {
 	if m.Len() != 1 {
 		t.Fatalf("initial Len = %d, want 1 (roomtone)", m.Len())
 	}
-	id1, err := m.AddShader("s1", 99, "u") // clamped to len
+	id1, err := m.AddShader("js", "s1", 99, "u") // clamped to len
 	if err != nil {
 		t.Fatal(err)
 	}
-	id2, err := m.AddShader("s2", 1, "u")
+	id2, err := m.AddShader("js", "s2", 1, "u")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestAddShaderAppends(t *testing.T) {
 // mailboxes, and rejects roomtone/unknown ids.
 func TestDeleteShaderRemoves(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u")
 	if !m.DeleteShader(id) {
 		t.Fatal("delete existing shader failed")
 	}
@@ -153,9 +153,9 @@ func TestDeleteShaderRemoves(t *testing.T) {
 // only the roomtone node.
 func TestDeleteAllKeepsRoomtone(t *testing.T) {
 	m := sceneTestManager(t)
-	_, _ = m.AddShader("s1", 1, "u")
-	_, _ = m.AddShader("s2", 1, "u")
-	_, _ = m.AddShader("s3", 1, "u")
+	_, _ = m.AddShader("js", "s1", 1, "u")
+	_, _ = m.AddShader("js", "s2", 1, "u")
+	_, _ = m.AddShader("js", "s3", 1, "u")
 	m.DeleteAll()
 	if m.Len() != 1 {
 		t.Fatalf("Len = %d, want 1", m.Len())
@@ -170,7 +170,7 @@ func TestDeleteAllKeepsRoomtone(t *testing.T) {
 // single-level last-known-good rollback, and guards roomtone/unknown ids.
 func TestSetScriptSetsLKG(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("old", 1, "u")
+	id, _ := m.AddShader("js", "old", 1, "u")
 	if !m.SetScript(id, "new", "u") {
 		t.Fatal("SetScript returned false")
 	}
@@ -200,7 +200,7 @@ func TestSetScriptSetsLKG(t *testing.T) {
 // TestSetMuted ensures the muted flag toggles and roomtone is rejected.
 func TestSetMuted(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u")
 	if !m.SetMuted(id, true) {
 		t.Fatal("mute failed")
 	}
@@ -225,7 +225,7 @@ func TestSetMuted(t *testing.T) {
 func TestMutedNodeOutputIsDiscarded(t *testing.T) {
 	m := sceneTestManager(t)
 	m.mu.Lock()
-	m.nodes = append(m.nodes, newNode(7, "m"))
+	m.nodes = append(m.nodes, newNode(7, TypeJS, "m"))
 	m.boxes = append(m.boxes, &Mailbox{})
 	m.rebuildMailboxesLocked()
 	m.mu.Unlock()
@@ -265,7 +265,7 @@ func TestMutedNodeOutputIsDiscarded(t *testing.T) {
 func TestHandleStateRespPersistsUntouched(t *testing.T) {
 	m := sceneTestManager(t)
 	m.mu.Lock()
-	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.nodes = append(m.nodes, newNode(7, TypeJS, "u"))
 	m.boxes = append(m.boxes, &Mailbox{})
 	m.rebuildMailboxesLocked()
 	m.mu.Unlock()
@@ -361,7 +361,7 @@ func TestPackState(t *testing.T) {
 func TestScriptPayloadComposition(t *testing.T) {
 	m := sceneTestManager(t)
 	m.prelude = func() string { return "PRELUDE;" }
-	id, _ := m.AddShader("USER_SCRIPT", 1, "u")
+	id, _ := m.AddShader("js", "USER_SCRIPT", 1, "u")
 	m.mu.Lock()
 	n := m.nodeAt(id)
 	m.mu.Unlock()
@@ -390,7 +390,7 @@ func TestScriptPayloadComposition(t *testing.T) {
 // TestGetShader returns a descriptor by id and reports absence correctly.
 func TestGetShader(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u")
 	d, ok := m.GetShader(id)
 	if !ok || d.ID != id {
 		t.Fatalf("GetShader = (%+v,%v)", d, ok)
@@ -404,8 +404,11 @@ func TestGetShader(t *testing.T) {
 // template (not a script) for GET /v1/shader/0.
 func TestSnapshotRoomtoneTemplate(t *testing.T) {
 	m := sceneTestManager(t)
-	m.RoomTone().Set(&room.Template{All: map[string]uint8{"red": 1}})
+	m.RoomTone().Merge(&room.Template{Lights: map[int]map[string]uint8{1: {"red": 1}}})
 	d, _ := m.GetShader(0)
+	if d.Type != TypeRoomtone {
+		t.Fatalf("roomtone type = %q, want %q", d.Type, TypeRoomtone)
+	}
 	if d.Script != "" {
 		t.Fatalf("roomtone script = %q, want empty", d.Script)
 	}
@@ -420,7 +423,7 @@ func TestSnapshotRoomtoneTemplate(t *testing.T) {
 func TestStatusHeartbeatKeepsErrorState(t *testing.T) {
 	m := sceneTestManager(t)
 	m.mu.Lock()
-	m.nodes = append(m.nodes, newNode(7, "u"))
+	m.nodes = append(m.nodes, newNode(7, TypeJS, "u"))
 	m.boxes = append(m.boxes, &Mailbox{})
 	m.rebuildMailboxesLocked()
 	n := m.nodes[1]

@@ -43,7 +43,14 @@ else
 	echo "    go toolchain present: $have_go"
 fi
 
-# 4) systemd unit -----------------------------------------------------------------
+# 4) token signing key --------------------------------------------------------------
+# The registry is minted on the DEV machine (scripts/convert-tokens.sh) and
+# seeded by scripts/deploy.sh on first deploy, so the Pi must NOT generate its
+# own key — a different key would fail the integrity check on every seeded
+# token. deploy.sh installs it (root:arclamp 0640) before the service starts.
+echo "    token signing key ships from the dev machine on first deploy (scripts/deploy.sh)"
+
+# 5) systemd unit -----------------------------------------------------------------
 echo "    installing unit: $SYSTEMD_UNIT"
 pi_cp "$SHELL_UNIT" "$PI_SSH_USER@$PI_HOST:/tmp/$SERVICE_NAME.service"
 pi_remote "install -o root -g root -m 0644 /tmp/$SERVICE_NAME.service $SYSTEMD_UNIT"

@@ -19,6 +19,7 @@ const (
 	TypeError     = 0x06 // sandbox ->        u8 code + string message
 	TypeLog       = 0x07 // sandbox ->        console string
 	TypeStatus    = 0x08 // sandbox ->        STATUS heartbeat
+	TypeSockets   = 0x09 // sandbox ->        sockets the shader holds (additive)
 )
 
 // Frame is a decoded envelope.

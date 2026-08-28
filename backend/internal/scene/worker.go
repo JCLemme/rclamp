@@ -5,6 +5,7 @@ package scene
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os/exec"
 	"sync"
@@ -67,6 +68,18 @@ type worker struct {
 	// process before it can heartbeat, forever. After a respawn we wait a full
 	// heartbeat window before considering the node dead again.
 	lastHeartbeatSpawn time.Time
+
+	// Respawn pacing (clean-todo #35): stops the unbounded fork storm when a
+	// sandbox cannot start (watchdog-terminated poison script with no LKG, or
+	// startup stalled past sandboxWriteTimeout). All mutation happens on the
+	// run-loop goroutine — drainCmds, the heartbeat check, and handleFrame.
+	// consecFail counts consecutive failed starts (a start "succeeds" once the
+	// process sends its first STATUS); nextRespawn is when the pending spawn
+	// becomes due; pendingStart is true while a respawn is armed but not yet
+	// fired (proc == nil).
+	consecFail   int
+	nextRespawn  time.Time
+	pendingStart bool
 }
 
 func newWorker(mgr *Manager, n *node) *worker {
@@ -114,7 +127,7 @@ func (w *worker) drainCmds() (stopped bool) {
 		w.qmu.Lock()
 		if len(w.pending) == 0 {
 			w.qmu.Unlock()
-			return stopped
+			break
 		}
 		c := w.pending[0]
 		w.pending = w.pending[1:]
@@ -122,12 +135,23 @@ func (w *worker) drainCmds() (stopped bool) {
 		switch c {
 		case cmdSetScript:
 			beatPushed = false
-			w.spawnSendScript()
+			// A script change is explicit user intent: cancel any start-failure
+			// backoff and give the new script a fresh attempt immediately. When
+			// the process is gone (capped/error), spawn a new one; otherwise
+			// re-send to the live process (in-place reload).
+			w.consecFail = 0
+			w.nextRespawn = time.Time{}
+			w.pendingStart = false
+			if w.proc == nil {
+				w.n.setState(StateRestarting)
+				w.spawn()
+				w.spawnSendScript()
+			} else {
+				w.spawnSendScript()
+			}
 		case cmdRestart:
 			beatPushed = false
-			w.stopProcess()
-			w.spawn()
-			w.spawnSendScript()
+			w.armRespawn()
 		case cmdBeat:
 			if beatPushed {
 				continue
@@ -142,6 +166,96 @@ func (w *worker) drainCmds() (stopped bool) {
 			return true
 		}
 	}
+	// Fire any respawn whose backoff came due while the queue drained (or
+	// earlier — no processes exist to wake us otherwise). Called every beat,
+	// so a pending spawn lands on the first beat past its due time.
+	w.maybeSpawn()
+	return stopped
+}
+
+// respawnDelay is the pure backoff curve for clean-todo #35: the delay before
+// the next spawn attempt given `fails` consecutive failed starts so far.
+// fails >= maxFails is terminal (-1): stop retrying and surface the failure.
+// fail 0 -> immediate (the first crash is a normal respawn, not a storm yet);
+// then base, 2×base, ... capped at max; maxFails bounds the retry budget.
+func respawnDelay(base, max time.Duration, maxFails, fails int) time.Duration {
+	if fails >= maxFails {
+		return -1
+	}
+	if fails == 0 {
+		return 0
+	}
+	d := base << min(fails-1, 6)
+	if d > max {
+		d = max
+	}
+	return d
+}
+
+// scheduleRespawn applies the backoff policy and returns the delay before the
+// next attempt (-1 = terminal). A sandbox that has ever heartbeated is proven
+// good; its crash respawns immediately and resets the counter — only a
+// sandbox that never starts (uptime == 0) is a potential storm.
+func (w *worker) scheduleRespawn() time.Duration {
+	if w.n.uptime.Load() > 0 {
+		w.consecFail = 0
+		w.pendingStart = false
+		w.nextRespawn = time.Time{}
+		return 0
+	}
+	d := respawnDelay(w.mgr.BackoffBase, w.mgr.BackoffMax, w.mgr.MaxStartFails, w.consecFail)
+	if d < 0 {
+		return -1
+	}
+	w.consecFail++
+	w.nextRespawn = time.Now().Add(d)
+	return d
+}
+
+// armRespawn is the single gate for every respawn-after-failure path (crash
+// exit via cmdRestart, heartbeat timeout): kill any current process, run the
+// backoff policy, and spawn now if due (otherwise a later beat fires it).
+func (w *worker) armRespawn() {
+	w.stopProcess() // gen bump; clears proc and the ports cache
+	w.n.setState(StateRestarting)
+	if w.scheduleRespawn() < 0 {
+		w.enterStartFailure()
+		return
+	}
+	w.pendingStart = true
+	w.maybeSpawn()
+}
+
+// maybeSpawn fires a pending respawn once its backoff is due. No-op when
+// nothing is armed or the due time has not arrived; the run loop calls it on
+// every beat, so response time after due is one pump interval.
+func (w *worker) maybeSpawn() {
+	if !w.pendingStart {
+		return
+	}
+	if time.Now().Before(w.nextRespawn) {
+		return
+	}
+	w.pendingStart = false
+	w.nextRespawn = time.Time{}
+	w.spawn()
+	w.spawnSendScript()
+}
+
+// enterStartFailure is the terminal cap: after MaxStartFails consecutive
+// no-heartbeat starts, stop retrying and report a persistent error. The node
+// is bridged by the pump (StateError), so downstream keeps flowing and the
+// failure is visible on GET /v1/scene and /v1/shader/{id} — and any script
+// change resets it (cmdSetScript), which is the intended recovery.
+func (w *worker) enterStartFailure() {
+	w.pendingStart = false
+	w.nextRespawn = time.Time{}
+	m := w.mgr
+	m.mu.Lock()
+	w.n.setErr(fmt.Sprintf("sandbox failed to start %d times; not retrying until script change", w.mgr.MaxStartFails))
+	w.n.setState(StateError)
+	m.mu.Unlock()
+	m.Logger.Warn("sandbox failed to start; not retrying", "shader", w.n.id, "max_fails", w.mgr.MaxStartFails)
 }
 
 // pushState writes the current input mailbox to the sandbox when it changed.
@@ -201,9 +315,7 @@ func (w *worker) run(ctx context.Context) {
 			time.Since(w.lastHeartbeatSpawn) > w.mgr.HKTTL {
 			w.mgr.Logger.Warn("sandbox heartbeat timeout", "shader", w.n.id)
 			w.lastHeartbeatSpawn = time.Now()
-			w.stopProcess()
-			w.spawn()
-			w.spawnSendScript()
+			w.armRespawn()
 		}
 	}
 }
@@ -256,6 +368,11 @@ func (w *worker) spawn() {
 		return
 	}
 	gen := w.gen.Add(1)
+	// The uptime belongs to the process that reports it: a fresh process has
+	// never heartbeated, so uptime resets here (a stale value from the dead
+	// predecessor would otherwise mark a start-failing sandbox "proven" and
+	// defeat the #35 backoff).
+	w.n.uptime.Store(0)
 	if err := cmd.Start(); err != nil {
 		w.mgr.Logger.Error("start sandbox", "shader", w.n.id, "err", err)
 		return
@@ -345,6 +462,8 @@ func (w *worker) stopProcess() {
 	w.stdin = nil
 	w.procExit = nil
 	w.cmdMu.Unlock()
+	// The process is (or is about to be) gone; its sockets died with it.
+	w.n.ports.Store(nil)
 }
 
 func (w *worker) handleFrame(f codec.Frame) {
@@ -372,6 +491,8 @@ func (w *worker) handleFrame(f codec.Frame) {
 		w.mgr.handleError(n, string(f.Payload))
 	case codec.TypeLog:
 		w.mgr.Logger.Info("shader", "shader", n.id, "log", string(f.Payload))
+	case codec.TypeSockets:
+		w.mgr.handleSockets(n, f.Payload)
 	case codec.TypeHello:
 		// Sandbox ready; script already pushed at spawn.
 	}

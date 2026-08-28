@@ -238,7 +238,7 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
   (custom `UnmarshalJSON`). Channel names are the shared vocabulary across light types:
   BR30s define `red, green, blue, cold, warm`; PAR30s define `brightness`.
 - **The config is authoritative for:** how many lights exist, what they are, and their
-  channel layout. The roomtone "set all to X" uses config to build the blank state.
+  channel layout. The roomtone template uses config to build the blank state.
 - The orchestrator loads it at boot and exposes it via `GET /v1/lights`.
 - **Unknown fields are ignored, not clobbered:** decoding ignores keys we don't know
   (so a future `address`/placement field — or anything else — can ride along today), and
@@ -253,37 +253,30 @@ The roomtone template is name-keyed everywhere — the **same channel-name map s
 the shader `update()` contract uses (§7.4). No positional arrays: they'd need to know a
 light's channel order, and this file deliberately never depends on it.
 
-```jsonc
-// ALL LIGHTS, SAME "COLOR", heterogeneous room: every light that HAS the named
-// channel gets the value; unnamed channels → 0.
-{ "all": { "red": 0, "green": 0, "blue": 0, "cold": 255, "warm": 255 } }
+The template is **per-light only** (key = light id, value = channel → value):
 
-// PER-LIGHT overrides, also name-keyed (key = light id, value = channel → value).
+```jsonc
 { "lights": {
     "1":  { "red": 0, "green": 0, "blue": 0, "cold": 255, "warm": 255 },
     "33": { "brightness": 255 }
 } }
 ```
 
-Rules:
+**Merge semantics.** `PUT /v1/shader/0` treats the body as a *delta* merged over the
+running template: only the light ids present in the body — and, within them, only the
+channels named — change. Every other light, and every other channel of a named light,
+keeps its current value; an empty body (or one naming nothing) changes nothing and can
+never darken the room by accident. There is no `"all"` key: setting a channel on every
+light is a body naming every light (a value of 0 is "off" and is a value like any other).
 
-- **`"all"`** is a channel-name map (the config's `channels` keys), applied per light:
-  each named channel is set on every light that has it; unnamed channels default to 0.
-  The map above gives the BR30s warm-white `{red:0,green:0,blue:0,cold:255,warm:255}`
-  and the PAR30 `{brightness:0}` (off) — no per-type positional guesswork.
-- **`"lights"`** per-id overrides, same name-keyed schema, with the same default-to-0 for
-  unnamed channels. A channel a light needs but the template does not name is set to 0 —
-  the template is **complete, not a delta**: there is deliberately no implicit carry-over
-  from the previous roomtone state.
-- To light the *whole* room regardless of type, name every channel the building defines:
-  `{ "all": { "red":255, "green":255, "blue":255, "cold":255, "warm":255, "brightness":255 } }`.
-
-The stored template is validated against the config at write time. When the scene runs,
-roomtone rebuilds a fresh state array **each tick** from this template, setting
-`initial_time` to the tick wall-clock.
+The stored template is validated against the config at write time (unknown light ids and
+channel names are rejected). When the scene runs, roomtone rebuilds a fresh state array
+**each tick** — channels the template does not name are 0 — setting `initial_time` to the
+tick wall-clock.
 
 The **boot default** (before any template is set) lights the room rather than
-leaving it dark: warm-white at 80%, i.e. `{ "all": { "warm": 204, "brightness": 204 } }`
+leaving it dark: warm-white at 80%, expressed per light — every light with a `warm`
+channel gets `{"warm": 204}`, every relay with `brightness` gets `{"brightness": 204}`
 (204 = round(0.8 × 255)) — the BR30s warm, the relay PAR30s on at 80%.
 
 It is set via **`PUT /v1/shader/0`** with the template as the body (Section 10) — there is
@@ -360,19 +353,41 @@ To let `update()` "kick off a request and check on it later", we:
    update(), Resolve) must happen on the one sandbox goroutine, with Go-to-Go work bridging
    through channels.
 
+Timers follow the browser task model, not the microtask model:
+
+- `setTimeout`/`setInterval` callbacks are **tasks**. Each fired timer unlocks its own
+  `PerformMicrotaskCheckpoint()` (task-then-microtasks), so a promise resolved by one
+  timer's callback is observed by the *next* timer's callback — matching
+  `[task][drain microtasks][task]…` in a browser.
+- Co-due timers fire in **scheduling (FIFO) order** (a `(at, id)` priority heap, not a map
+  scan), and the whole timer sweep runs **before** `update()` on every loop pass, so a
+  timer's side effects are visible to the same beat's `update()`.
+- A timer callback that throws is logged (`timer error: …`) without killing the shader —
+  browser `window.onerror` semantics. Only a watchdog termination poisons the isolate.
+
+`fetch(url, opts)` supports the browser's `AbortController`: the prelude constructs a
+controller whose `signal` key is registered in Go; calling `controller.abort()` cancels
+every in-flight request registered on that signal (a `context` cancellation on the Go
+worker), rejecting their promises with `Aborted`. A signal already aborted rejects a new
+`fetch` immediately. `AbortSignal.timeout(ms)` arms a per-fetch deadline that rejects the
+same way, without touching any controller registration. There is also a 30 s backstop
+timeout so a dead connection never pins a worker forever — the browser has no such
+default, but a shader should attach a signal for explicit cancellation. Response headers are returned lowercased (string values) and
+exposed via `Response.headers.get(name)`; `Set-Cookie` is dropped (multi-value).
+
 ### 5.4 Capping runaway shaders
 
 - **CPU / runaway loop:** the sandbox runs the shader under a watchdog goroutine; if
   `update()` exceeds a hard deadline (default 100 ms), call `iso.TerminateExecution()` to
   interrupt. The terminated call returns an `ExecutionTerminated` error which becomes a
   sandbox error state, the process restarts the iterating shader.
-There are two watchdogs with different reach. The **update watchdog** (above) only catches
-a shader stuck *inside* `update()` — the deadline is 100 ms against a 10 ms tick, so a
-shader is allowed to be slow for up to ~10 ticks per call. A shader wedged *between*
-calls — e.g. a `setInterval` busy-loop that never lets `update()` return — blocks the tick
-loop and the STATUS heartbeat, so it is caught by the **heartbeat watchdog** (§5.2) within
-~3 s (3 missed ~1 s heartbeats); until then the node's output is its mailbox's last
-completed state (stale, which is acceptable for lights).
+The watchdog arms around **every V8 execution**, not just `update()`: the 100 ms deadline
+covers `update()`, each `setTimeout`/`setInterval` callback, and top-level script setup
+(`SetupDeadline` also 100 ms), so a timer busy-loop or a hanging prelude is terminated
+in-process instead of escaping only to the slower **heartbeat watchdog** (§5.2). A
+terminated execution poisons the isolate and the process respawns. The heartbeat watchdog
+(~3 s, 3 missed ~1 s heartbeats) remains the catch-net for a wedged Go loop or stuck pipe
+that in-process termination cannot see.
 - **Memory:** `v8.NewIsolate(v8.WithResourceConstraints(initialHeap, maxHeap))`. Exceeding
   the cap also trips `TerminateExecution`. Reasonable defaults: initial 32 MB, max 128 MB
   per shader (shaders are small programs; artistic state is tiny). Make both configurable.
@@ -389,8 +404,11 @@ crash-respawn is the safety net.
 - **Last-known-good rollback:** each node keeps **one previous script in memory** — the
   script that was running (compiled and running cleanly) immediately before the current one
   was set. That is the whole rollback budget: one level, held in the orchestrator process,
-  never persisted. The LKG is replaced whenever the current script first runs cleanly; a
-  node that fails its *first-ever* script has no LKG and goes straight to bypass.
+  never persisted. A changed script enters a probation window
+  (`Manager.LKGClean`, default 15 min, configurable): once it runs without error for
+  the window it is promoted to LKG, so a crash later rolls back to the last *proven*
+  script rather than the one before the last edit. A node that fails its *first-ever*
+  script has no LKG and goes straight to bypass.
 - **On error/panic in `update()`:** log, then attempt one auto-reload with the last-known
   good script (the one-good-level rollback just defined); if that fails too, put the node
   in runtime **bypass** (bridge its neighbours, as on a crash) and surface the error via
@@ -399,6 +417,18 @@ crash-respawn is the safety net.
 - **On unresponsive (deadline) or crash:** orchestrator `SIGTERM`s the process, starts a
   fresh one with the currently-configured script, joins neighbours during the gap (see
   §8.3 heals-in-pipeline).
+- **Respawn backoff and cap (clean-todo #35):** a sandbox that never sends a first
+  STATUS (uptime 0 — watchdog-terminated poison script with no LKG, or startup stalled
+  past the stdin write timeout) is a *failed start*, not a crash. The worker respawns
+  it immediately once, then with exponential delay (base 100ms · 2^(n−1), capped 5s);
+  after `MaxStartFails` (8) consecutive failed starts it **stops forking** and sets the
+  node to `StateError` ("sandbox failed to start N times; not retrying until script
+  change") with no process — the pump bridges the node, so downstream keeps flowing and
+  nothing occupies ports or forks 62 MB processes in a tight loop. A sandbox that
+  heartbeated is proven good: its crash respawns immediately and resets the counter.
+  Any script change resets the backoff and spawns fresh (the recovery action).
+  Restart counts surface as `respawns` on descriptors and health; tunables are
+  `BackoffBase`/`BackoffMax`/`MaxStartFails` on the Manager.
 
 Answer to "How fast/cheap is it to deploy sandboxes?" — **medium, but reload is near-free:**
 
@@ -414,6 +444,18 @@ to every shader script** — a single `SET_SCRIPT` compilation unit of
 
 - define shared helpers shaders can call (easing, colour maths, the `{ initial_time,
   lights }` convenience accessors from §7.4);
+- provide the **browser-shaped API**: `fetch(url, opts)` returning a `Response`-like object
+  (`ok`/`status`/`headers.get(name)`, and *Promise*-returning `text()`/`json()`),
+  `AbortController` (`signal` + `abort()`), `setTimeout`/`setInterval`/`clearTimeout`
+  (numeric ids, browser task semantics; extra args forwarded to the callback),
+  `crypto.randomUUID()` (Go bridge, RFC 4122 v4), `atob`/`btoa` (Go bridge,
+  base64), `AbortSignal.timeout(ms)` (per-fetch deadline that rejects like
+  `abort()`), and `console.log/error/warn`;
+- the `udp` wrapper around the UDP bridge (§5.7); like everything else in the
+  prelude it is prepended to every shader, shadowable but not bypassable;
+- a second prepended file `prelude-url.js` (vendored WHATWG `URL` + `URLSearchParams`
+  bundle, MIT/whatwg-url) supplies the URL surface; it re-reads with the prelude on
+  SIGHUP and is composed into the same prepended unit;
 - be the **seam for the spec's "shaders can import libraries"**: when that lands, it
   becomes an `arclamp.require("name")` hook backed by a server-side library directory —
   nothing else in the pipeline needs to change.
@@ -422,6 +464,60 @@ The prelude is re-read on SIGHUP like `service_tokens.json` (§3.2); sandboxes a
 restarted so every shader sees the same prelude. Because it's literally prepended, a
 shader cannot bypass it (shadowing a prelude name is possible and allowed), and prelude
 errors surface in `JSError.Location` as `prelude.js`.
+
+### 5.7 UDP sockets (raw datagrams)
+
+The sandbox owns a UDP socket on the shader's behalf — the shader never touches
+the fd. The bridge is a pull model: a reader goroutine per socket receives
+datagrams into a **bounded ring** (default 1024 slots, `queue:` 16–65536,
+drop-oldest on overflow — the same latest-value policy as `stateCh` and the
+mailboxes), and the shader drains at its own pace inside `update()` or a timer.
+Datagrams therefore never interrupt the tick loop; a flood coalesces between
+beats, and both memory (ring capacity) and CPU (the 100 ms update/watchdog
+deadline) stay bounded.
+
+- `udp.bind({ port, host?, multicast?, queue? })` — `host` defaults to
+  `0.0.0.0`; `multicast` joins groups (SO_REUSEADDR is applied only then, so
+  sharing a multicast port across shaders on different groups works while an
+  accidental unicast collision fails loudly as `EADDRINUSE`); `port: 0` binds
+  ephemeral and `sock.local` reports the actual port. Throws on bind failure —
+  the standard `ERROR`-frame → LKG-rollback/bypass path.
+- `sock.recv()` → `{ data, host, port } | null` (oldest first);
+  `sock.drain(max?)` drains up to `max` (default 1024).
+- `sock.send(host, port, data)` — synchronous, a few-µs syscall under the
+  watchdog; only synchronous errors (oversize, bad address) throw, async
+  failures are dropped (real UDP semantics).
+- `sock.stats()` → `{ recv, dropped, queued }`; `sock.close()` idempotent.
+- **Binary data** is a latin-1 string: `data.charCodeAt(i) === byte i`
+  (U+0000–U+00FF), byte-exact across the full range, composing with the
+  `atob`/`btoa` (also latin-1) bridges. Sending a code point > 0xFF throws.
+
+Lifecycle: sockets are closed at `applyScript` entry (fresh socket world per
+script execution, so a hot reload re-binds idempotently) and survive between
+reloads only as long as the script holds them; process exit frees fds by the
+kernel. Muted shaders keep their sockets (the source must not see receiver
+gaps); an error-bypassed shader keeps them too, so investigation can see what
+it was bound to.
+
+**Reporting.** Every bind/close emits a `SOCKETS` frame (0x09, additive; older
+orchestrators ignore it — `worker.handleFrame` has no default case) carrying
+the complete set as JSON. The orchestrator caches it on the node and surfaces
+it as `ports` on `GET /v1/scene` and `GET /v1/shader/{id}` (both:
+
+```json
+"ports": [{"proto":"udp","host":"0.0.0.0","port":6454,"multicast":["239.255.0.1"]}]
+```
+
+The cache is cleared when the sandbox process exits (stop/restart/crash), so
+the API never advertises sockets nothing is listening on. QoS counters live in
+`udp.stats()` inside the shader, not the wire — `ports` is diagnostics, not
+telemetry.
+
+**Respawn-storm coupling.** A shader whose packet parsing exceeds the 100 ms
+deadline is watchdog-terminated and respawned — and the respawned process
+re-binds and re-reads the same pathological packet, self-sustaining the
+pre-existing respawn storm (clean-todo #35). The bridge must not land before
+that #35 backoff/cap fix; the socket side needs no change once it lands.
 
 ---
 
@@ -435,11 +531,15 @@ Shaders may do network calls. So we must decide what we expose:
 
 | Capability | Exposed API |
 |---|---|
-| Networking | `fetch(url, opts)` → Promise (Go bridge) |
-| Timers | `setTimeout` / `setInterval` / `clearTimeout` (Go bridge over a per-isolate timer heap pumped in the sandbox loop) |
-| Console | `console.log/error` → JSON `LOG` frames to orchestrator (feeds `audit.log` + `/v1/scene/log`) |
+| Networking | `fetch(url, opts)` → Promise<Response> with `signal` (Go bridge, 30 s backstop); `AbortController` for cancellation. Non-string bodies auto-`JSON.stringify` + `application/json`; method uppercased; `text/plain;charset=UTF-8` default for string bodies |
+| Timers | `setTimeout` / `setInterval` / `clearTimeout` (Go bridge; FIFO priority heap, per-timer microtask checkpoint, watchdog-covered) |
+| URLs / entropy | WHATWG `URL` + `URLSearchParams` (vendored `prelude-url.js`); `crypto.randomUUID()` (RFC 4122 v4) |
+| Base64 | `atob`/`btoa` (Go bridge, `encoding/base64`; throw on invalid input) |
+| Timeouts | `AbortSignal.timeout(ms)` — per-fetch deadline, rejects `Aborted` |
+| Console | `console.log/error/warn` → JSON `LOG` frames to orchestrator (feeds `audit.log` + `/v1/scene/log`) |
 | Lights | only via the `update()` signature; no global mutation |
-| Files / process / network | **not** exposed — no `fs`, no `process`, no raw sockets |
+| UDP sockets | `udp.bind/recv/send/close/stats` (§5.7) — raw datagrams, pulled by the shader; multicast join |
+| Files / process / network | **not** exposed — no `fs`, no `process`, no raw TCP sockets |
 
 This keeps the sandbox a *capability-dispenser*: a shader can only do what we hand it. For
 an RC environment where everyone is trusted, full network `fetch` is enough; it is easy to
@@ -481,6 +581,7 @@ multi-byte integer fields (explicit in the codec).
 | 0x06 | `ERROR` | sandbox→ | u8 code + string message |
 | 0x07 | `LOG` | sandbox→ | string from `console` |
 | 0x08 | `STATUS` | sandbox→ | u32 uptime_s (LE) · u16 last_tick_ms (LE) · u8 cpu_pct |
+| 0x09 | `SOCKETS` | sandbox→ | JSON: the shader's currently held sockets (§5.7); emitted on bind/close only |
 
 **STATUS payload** — one heartbeat every ~1 s (§5.2): `uptime_s` (u32 LE, seconds since the
 sandbox process started — wide enough that it cannot overflow in practice, ≈136 years),
@@ -707,7 +808,7 @@ patterns.
 ```
 GET    /v1/scene            → ordered list of shader descriptors + each's state
 DELETE /v1/scene            → remove all shaders except roomtone (restore blank default)
-POST   /v1/scene/shader     body: { "script": "…", "position": <pos|null> }  → shader obj
+POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <pos|null> }  → shader obj
 GET    /v1/shader/{id}      → shader descriptor
 PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
 DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)
@@ -723,8 +824,8 @@ accessed through the exact same `/v1/shader/0` routes as every other shader:
 
 - `GET /v1/shader/0` returns the roomtone descriptor with its light-state template in the
   `template` field instead of a `script`.
-- `PUT /v1/shader/0` takes the roomtone template body (`{ "all": […] }` or
-  `{ "lights": { … } }`, Section 4.3) instead of Javascript.
+- `PUT /v1/shader/0` takes the roomtone template body (`{ "lights": { … } }`, a
+  merge delta over the running template — Section 4.3) instead of Javascript.
 - `POST /v1/shader/0/position` → `409` (position is fixed at 0); `DELETE /v1/shader/0` →
   `409` (never removable).
 
@@ -911,10 +1012,9 @@ as the parsed `{"error": …}` body (and are never silent).
     "roomtone" tooltip).
   - *Move* — a small select: `top` / `bottom` / an index → `POST /v1/shader/{id}/position`.
 - **New shader** — textarea for JS plus an optional position; → `POST /v1/scene/shader`.
-- **Roomtone (row 0)** — an *edit* button that opens a compact form: either "set all"
-   (a channel-name → value map built from the union of channel names in `/v1/lights`,
-   applied to every light that has them) or "per-light" (id → channel-name → value);
-   → `PUT /v1/shader/0` with the §4.3 template body.
+- **Roomtone (row 0)** — a per-light channel-slider form prefilled from the running
+   template; Apply `PUT /v1/shader/0` with the `{ "lights": { … } }` delta, which the
+   server merges into the running template (§4.3) — only what you changed moves.
 - **Stream** — `new WebSocket(ws(s)://host/v1/scene/ws?access_token=<token>)`. On
    `onmessage`, if `event.data` is a `Blob`, `arrayBuffer()` it and decode the §7.3
    binary yourself (`DataView`: `initial_time` i64, per light `id`, `chan_mask`,
@@ -960,9 +1060,11 @@ binary decode path end to end.
 - **Log aggregation:** the orchestrator merges every sandbox's `console.log` and stderr into
   one structured stream tagged with `shader_id`, so headless runs and restarts stay
   debuggable from one place.
-- **`fetch` bridge:** exposes method/url/headers/body only, with a default per-request
-  timeout (5 s, configurable); TLS verification is always on — there is no `insecure` flag
-  unless explicitly configured.
+- **`fetch` bridge:** exposes method/url/headers/body/signal, plus `AbortController`
+  cancellation; a 30 s backstop timeout protects against dead connections (abort via the
+  controller for explicit cancellation); TLS verification is always on — there is no
+  `insecure` flag unless explicitly configured. Response headers are lowercased string
+  values; `Set-Cookie` is dropped.
 
 ---
 

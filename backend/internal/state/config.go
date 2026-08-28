@@ -17,16 +17,12 @@ type Config struct {
 	IDWidth int
 	// Lights is the ordered list of physical lights.
 	Lights []LightConfig
-	// CorsAllowedOrigins, when non-empty, restricts CORS and the websocket
-	// origin check to exactly these origins (M10.2). Empty = dev permissive.
-	CorsAllowedOrigins []string
 }
 
 func (c *Config) UnmarshalJSON(b []byte) error {
 	type dec struct {
-		IDWidth            int               `json:"id_width"`
-		Lights             []json.RawMessage `json:"lights"`
-		CorsAllowedOrigins []string          `json:"cors_allowed_origins"`
+		IDWidth int               `json:"id_width"`
+		Lights  []json.RawMessage `json:"lights"`
 	}
 	var r dec
 	if err := json.Unmarshal(b, &r); err != nil {
@@ -54,7 +50,6 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 		}
 		c.Lights = append(c.Lights, lc)
 	}
-	c.CorsAllowedOrigins = r.CorsAllowedOrigins
 	return nil
 }
 

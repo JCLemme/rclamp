@@ -51,12 +51,17 @@ Review of the arclamp Go application against `docs/arclamp-full.md`. Build passe
   Spec §10.1: if `--check` infra is down "the write still succeeds". Implementation
   returns `400` whenever the sandbox binary fails. Deviation.
 
-- [ ] 🔁 **3 — RC OAuth provider never wired — circle back** (`cmd/arclamp/main.go`)
-  `RCProvider` (§3.3) is implemented and tested in `internal/auth/rc.go` but `main.go`
-  registers only service + dev providers — it never reads an `"auth":{"providers":…}`
-  config block and never calls `NewRCProvider`. RC introspection auth is dead code in
-  practice; only service/dev tokens authenticate. Wire the config block into main (and
-  add an integration test).
+- [x] **3 — RC OAuth provider removed by decision** (`internal/auth`, `cmd/arclamp/main.go`)
+  RC OAuth (§3.3: RFC 7662 introspection of Recurse Center tokens) was
+  implemented, tested, and briefly wired as a config-driven provider, then
+  **removed 2026-08-28** after reconsideration: acquisition is
+  frontend-side, validation must stay backend-side, and the actual requirement
+  is service tokens for operators — RC OAuth was spec-derived scope, not a
+  real user story. `rc.go`/`rc_test.go` deleted; `auth.json` now carries only
+  the M10.2 CORS allowlist (lights.json stays strictly lights); main.go uses
+  the service registry directly (--tokens) + the --dev-token hatch. Deploy
+  artifacts keep `--auth`/auth.json (CORS only). Service-token story under
+  review (next step).
 
 ## Low / minor
 
@@ -126,12 +131,14 @@ reference it instead of restating.
   A watchdog goroutine + `time.After` are allocated every 10 ms (100 Hz); the `done` close
   wins the select so timers leak to GC (~600 goroutines + ~10⁴ timers/sec). Works, but
   churns. A reusable deadline check inside the loop would avoid it.
-- [ ] **20 — LKG replacement timing differs from §5.5** (`internal/scene/manager.go:SetScript`)
-  §5.5: "LKG is replaced whenever the current script first runs cleanly." Impl sets `lkg`
-  only at the *next* `SetScript`. Equivalent on the exercised path (new script fails →
-  rollback to prior clean script); diverges for a flaky script that runs clean then errors
-  without a new `SetScript` — there the `n.script != n.lkg` guard avoids an infinite
-  self-rollback, so the deviation is defensible; worth a comment.
+- [x] **20 — LKG replacement timing differs from §5.5** (`internal/scene/manager.go:SetScript`)
+  §5.5: "LKG is replaced whenever the current script first runs cleanly." Impl set `lkg`
+  only at the *next* `SetScript`, so a long-running clean script was discarded by a later
+  crash rollback. **FIXED (2026-08-28, clean-time promotion):** a changed script runs a
+  probation window (`Manager.LKGClean`, default 15 min, configurable; 0 disables); once it
+  runs without error for the window it is promoted to LKG (`promoteLKGs` on a scaled
+  ticker), so a crash rolls back to the last *proven* script. `node.changedAt` tracks the
+  probation clock, cleared on rollback/promotion.
 - [x] **21 — Roomtone per-light ids not validated** (`internal/api/handlers.go:validateRoomTemplate`)
   Channel *names* are checked against config, but `perLight` keys are not checked to be
   existing light ids — an unknown id is silently ignored by `NewBlankState`. One-line guard.
@@ -308,17 +315,76 @@ New from this session:
 
 ### Medium
 
-- [ ] **35 — Sandbox respawn storm: no backoff on exit** (`internal/scene/worker.go`,
-  `onSandboxExit` path) `onSandboxExit` unconditionally sends `cmdRestart` and
-  the heartbeat-timeout path respawns immediately too. A sandbox that cannot
+- [x] **35 — Sandbox respawn storm: no backoff on exit** (`internal/scene/worker.go`,
+  `onSandboxExit` path) `onSandboxExit` unconditionally sent `cmdRestart` and
+  the heartbeat-timeout path respawned immediately too. A sandbox that cannot
   start — watchdog-terminated poison script with `lkg=""`, or startup slowed
-  past the 2s `sandboxWriteTimeout` (amplified under `-race`) — spins the
+  past the 2s `sandboxWriteTimeout` (amplified under `-race`) — spun the
   worker generation into the hundreds (observed 431–737 in soaks), forking one
   62 MB V8 process per cycle, never heartbeating, and on a loaded box
-  exhausting /tmp and masking the real failure. Consider backoff / a
-  respawn-rate cap per node; at minimum surface "repeatedly failing to start"
-  in health instead of silently cycling. Soak evidence: the storm detector
-  (gen delta > 8 per check window with no heartbeat) fired on non-poison
-  nodes; strict convergence honestly fails while a node keeps spinning.
-  Amplified by `-race` (isolate startup can exceed the write timeout), which
-  is noted in the Makefile soak-race target.
+  exhausting /tmp and masking the real failure.
+  **FIXED (2026-08-28):** per-node exponential backoff + terminal cap in the
+  worker (`armRespawn`/`scheduleRespawn`/`maybeSpawn`; pure curve in
+  `respawnDelay`). A sandbox that never sends a first STATUS (uptime==0 — the
+  storm signature) is respawned immediately once, then after base·2^(n−1)
+  clamped at `BackoffMax`; after `MaxStartFails` (default 8) consecutive
+  failed starts the worker stops forking, sets the node to `StateError` with
+  "sandbox failed to start N times; not retrying until script change", and
+  leaves no process — the pump bridges the node so downstream keeps flowing.
+  A sandbox that HAS heartbeated is proven: its crash respawns immediately
+  and resets the counter. Recovery: any script change (cmdSetScript) resets
+  and spawns fresh. `uptime` is now reset at spawn so the "ever heartbeated"
+  signal reflects the current process (a stale predecessor value previously
+  defeated the backoff). Surfaced: `respawns` (process generation) on
+  `GET /v1/scene`, `/v1/shader/{id}`, and `/v1/scene/health`. Tunables
+  `BackoffBase` (100ms) / `BackoffMax` (5s) / `MaxStartFails` (8) on the
+  Manager. Verified: unit tests (pure curve, cap, reset-on-script-change,
+  proven-crash-immediate), real-process test proving a watchdog-poison shader
+  caps at budget and recovers on SetScript, 20s chaos soak green, `-race`
+  green. The UDP-bridge implication (a pathological packet re-kills each
+  respawned shader) is now bounded by construction: the storm ends at the cap.
+
+- [ ] **37 — Re-evaluate `kuoruan/v8go-polyfills`** (`github.com/kuoruan/v8go-polyfills`, MIT; also `weese/v8go-polyfills` on pkg.go.dev, v0.6.1 2025-10) as a source for more sandbox browser APIs. Survey: its fetch/timers call into V8 **from goroutines** — unsafe per §5.3 — and lack abort/watchdog/FIFO, so don't adopt whole; its JS-only `URL`/`URLSearchParams` webpack bundle is already vendored here as `config/dev/prelude-url.js`. Mine it for other JS-only pieces (it also has `atob`/`btoa`, fetch redirect modes) when needed.
+
+
+## Seventh review pass (2026-08-28)
+
+Fixes applied from the adversarial review, not spec-drift work:
+
+- [x] **38 — Roomtone PUT wholesale-replaced the template** (`internal/room`, `handlers.go`,
+  `descriptors.go`) `PUT /v1/shader/0` decoded the body into `room.Template` and
+  `RoomTone.Set` replaced everything — an empty body or a `{"script": …}` body passed
+  validation (no keys to check) and turned the whole room dark next tick. Reimplemented
+  as **per-light merge semantics**: `Template` is now `{ lights: { id: { ch: v } } }`
+  (the `all` key is gone), and the PUT body is a delta merged over the running template —
+  an empty PUT changes nothing, a PUT naming one light leaves every other light exactly
+  as it was. `Snapshot`'s roomtone descriptor emits `{"lights": …}` only; the boot
+  default (warm/brightness 204 per light) is unchanged. `tools/debug.html` roomtone
+  editor reworked to per-light sliders + merge PUT; docs §4.3/§10.1/§15 updated.
+- [x] **39 — Non-numeric `{id}` aliased the roomtone** (`api/handlers.go:pathID`)
+  `ParseInt` error was discarded, so `PUT /v1/shader/abc` (any malformed id) fell
+  through to id 0 and wrote the roomtone template. `pathID` now 404s on a non-numeric
+  id across all five `{id}` routes.
+- [x] **40 — Write-time `--check` had no timeout** (`api/handlers.go:validateScript`)
+  One spawned V8 compile per write, no deadline — a hung check pinned a handler and a
+  process forever. `--check` now runs under `exec.CommandContext` with a 5 s cap; a
+  timeout accepts the write (best-effort contract: the runtime heal path is the trust
+  boundary) and logs. Concurrency deliberately uncapped (OOM killer is the contention
+  backstop).
+- [x] **41 — LogSink ran in production** (`cmd/arclamp/main.go`) The full-scene JSON
+  dump was registered unconditionally, serializing every state at 100 Hz into journald
+  forever. Now registered only under `--dry-run` (the WS stream still serves the live
+  surface on demand).
+
+- [x] **42 — Negative `--expires` mints a permanent token** (`internal/auth/service.go:Mint`,
+  `cmd/arclamp/token.go`) `Mint` only set `ExpiresAt` when `expiresIn > 0`, so a typo'd
+  negative expiry (CLI `--expires -1h`, API `expires_in_s: -3600`) silently minted a
+  *never-expiring* token — the exact opposite of intent. `Mint` now rejects negatives with
+  `ErrBadExpiry` (API → 400), and the CLI rejects a leading `-` up front.
+- [x] **43 — Per-request `SetCheckOrigin` raced the shared upgrader** (`internal/api/server.go`)
+  `wsHandler` wrote the `websocket.Upgrader.CheckOrigin` closure on every WS connect while
+  concurrent handshakes read it (uncaught by -race: no concurrent-WS test). The policy is
+  static post-boot, so the closure (same allowlist/permissive gate as CORS) is now
+  installed once in `New`.
+- [x] **44 — `replace arclamp => ./..` in go.mod** is an inert no-op (the main module cannot
+  replace itself; the target isn't even a module). Directive removed.

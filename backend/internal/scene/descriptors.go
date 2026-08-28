@@ -4,16 +4,32 @@ import (
 	"encoding/json"
 )
 
-// ShaderDescriptor is the JSON shape of one scene node (§10.1). The roomtone
-// (id 0) carries a Template instead of a Script.
+// PortInfo is one transport socket the shader currently holds, as reported
+// by the sandbox's SOCKETS frame (§7.2, 0x09). It is diagnostics for
+// investigating a failed shader ("what is it still bound to?"), not live QoS
+// data — packet counters are pulled inside the shader via udp.stats().
+type PortInfo struct {
+	Proto     string   `json:"proto"`
+	Host      string   `json:"host"`
+	Port      int      `json:"port"`
+	Multicast []string `json:"multicast,omitempty"`
+}
+
+// ShaderDescriptor is the JSON shape of one scene node (§10.1). `type`
+// discriminates node kind and is always present; the payload keys off it —
+// the roomtone (id 0, TypeRoomtone) carries a Template instead of a Script,
+// every other node is TypeJS and carries a Script.
 type ShaderDescriptor struct {
 	ID         int64           `json:"id"`
+	Type       string          `json:"type"`
 	Position   int             `json:"position"`
 	Script     string          `json:"script,omitempty"`
 	Template   json.RawMessage `json:"template,omitempty"`
 	State      string          `json:"state"`
 	Muted      bool            `json:"muted"`
 	Error      *string         `json:"error,omitempty"`
+	Ports      []PortInfo      `json:"ports,omitempty"`
+	Respawns   int64           `json:"respawns,omitempty"`
 	CreatedBy  string          `json:"created_by"`
 	CreatedAt  string          `json:"created_at,omitempty"`
 	ModifiedBy string          `json:"modified_by"`
@@ -28,24 +44,26 @@ func (m *Manager) Snapshot() []ShaderDescriptor {
 	for i, n := range m.nodes {
 		d := ShaderDescriptor{
 			ID:        n.id,
+			Type:      n.typ,
 			Position:  i,
 			Script:    n.script,
 			State:     n.getState(),
 			Muted:     n.muted.Load(),
+			Respawns:  n.respawns(),
 			CreatedBy: n.createdBy,
 			CreatedAt: n.createdAt,
 		}
 		d.ModifiedBy, d.ModifiedAt = n.getModified()
+		if p := n.ports.Load(); p != nil {
+			d.Ports = *p
+		}
 		if er := n.getErr(); er != "" {
 			d.Error = &er
 		}
 		if n.isRoom {
 			d.Script = ""
 			if t := m.rt.Get(); t != nil {
-				b, err := json.Marshal(map[string]any{
-					"all":    t.All,
-					"lights": t.Lights,
-				})
+				b, err := json.Marshal(map[string]any{"lights": t.Lights})
 				if err == nil {
 					d.Template = b
 				}
@@ -69,10 +87,11 @@ func (m *Manager) GetShader(id int64) (ShaderDescriptor, bool) {
 // Health is per-node runtime status for GET /v1/scene/health (§10.1).
 type Health struct {
 	ID      int64  `json:"id"`
-	State   string `json:"state"`
-	Muted   bool   `json:"muted"`
-	Error   string `json:"error,omitempty"`
-	UptimeS uint64 `json:"uptime_s,omitempty"`
+	State    string `json:"state"`
+	Muted    bool   `json:"muted"`
+	Error    string `json:"error,omitempty"`
+	UptimeS  uint64 `json:"uptime_s,omitempty"`
+	Respawns int64  `json:"respawns,omitempty"`
 }
 
 // HealthReport returns current runtime status for every node.
@@ -81,7 +100,7 @@ func (m *Manager) HealthReport() []Health {
 	defer m.mu.Unlock()
 	out := make([]Health, 0, len(m.nodes))
 	for _, n := range m.nodes {
-		h := Health{ID: n.id, State: n.getState(), Muted: n.muted.Load(), Error: n.getErr(), UptimeS: n.uptime.Load()}
+		h := Health{ID: n.id, State: n.getState(), Muted: n.muted.Load(), Error: n.getErr(), UptimeS: n.uptime.Load(), Respawns: n.respawns()}
 		out = append(out, h)
 	}
 	return out

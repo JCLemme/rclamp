@@ -1,0 +1,545 @@
+# arclamp HTTP API — Reference
+
+The arclamp orchestrator (`cmd/arclamp`) exposes a JSON API for scene management,
+token administration, and a live state stream. All endpoints live under `/v1` and require
+bearer-token authentication unless noted.
+
+- Base URL: `http://<host>:<port>` (flag `-addr`, default `:8080`)
+- Media type: `application/json` (`Content-Type` set on every JSON response; `204` responses carry no body)
+- Field style: `snake_case`
+- Versioning: path-prefix `/v1`; the WebSocket binary payload carries its own `format_rev` magic
+
+---
+
+## 1. Authentication
+
+Every endpoint except CORS preflight requires a bearer token.
+
+```
+Authorization: Bearer arclamp-<tag>-<43 base64url chars>
+```
+
+| Failure | Status | Code |
+|---|---|---|
+| Missing header / empty token | `401` | `unauthorized` |
+| Unknown, expired, revoked, or tampered token | `401` | `unauthorized` |
+| Auth provider outage (fail closed) | `503` | `service` |
+
+Permission model: a token's `permissions` list is checked per endpoint family. An **empty
+permissions list is full access** (bootstrap CLI tokens; the `--dev-token` identity carries `["mint"]` — equivalent in practice). The only permission currently
+enforced is `mint`, required for all token-management endpoints (`GET|POST /v1/tokens`,
+`DELETE /v1/tokens/{id}`); a caller without it gets `403 forbidden` ("requires mint
+permission").
+
+The WebSocket endpoint accepts the token either via the `Authorization` header or the
+`?access_token=` query parameter (query param wins; it is stripped before upgrade).
+
+---
+
+## 2. CORS
+
+Configured via `auth.json` → `cors_allowed_origins` (default/absent = permissive).
+
+| Mode | `Access-Control-Allow-Origin` |
+|---|---|
+| Allowlist empty (dev) | `*` |
+| Origin matches allowlist | echoes the request Origin |
+| Origin not allowed | header absent (browser blocks) |
+
+- Allowed methods: `GET, POST, PUT, DELETE, OPTIONS`
+- Allowed headers: `Authorization, Content-Type`
+- `OPTIONS` preflight → `204 No Content` without invoking the handler
+- The same origin policy gates the WebSocket upgrade
+
+---
+
+## 3. Common definitions
+
+### 3.1 Error body
+
+```json
+{ "error": "human-readable message", "code": "machine_code" }
+```
+
+`code` values: see §6.
+
+### 3.2 ShaderDescriptor — one scene node
+
+Returned by `GET /v1/scene`, `GET|PUT /v1/shader/{id}`, `POST /v1/scene/shader`.
+Scene order is significant: node at `position` renders after node at `position - 1`; the
+roomtone is always `id: 0`, `position: 0`. `type` discriminates node kind and is always
+present; contents key off it (`script` for `"js"`, `template` for `"roomtone"`). Only
+`"js"` is creatable through the API — the roomtone exists from boot, `type` is immutable
+(change type = delete + recreate).
+
+| Field | Type | Always? | Notes |
+|---|---|---|---|
+| `id` | int64 | yes | 0 = roomtone |
+| `type` | string | yes | `"roomtone"` (id 0) \| `"js"` (user shaders) |
+| `position` | int | yes | 0-based scene index; 0 = roomtone |
+| `script` | string | shaders | omitted on roomtone |
+| `template` | object | roomtone | `{"lights": {<light_id>: {<channel>: <0-255>}}}`; omitted on shaders |
+| `state` | string | yes | `running` \| `error` \| `restarting` |
+| `muted` | bool | yes | |
+| `error` | string | only in `error` state | omitted otherwise |
+| `ports` | array | shaders | `[{proto, host, port, multicast?}]` — sockets currently held by the sandbox; omitted when empty |
+| `respawns` | int | shaders | live process restarts; `-1` on roomtone (no sandbox) |
+| `created_by` | string | yes | `"system"` for roomtone |
+| `created_at` | string | yes | RFC 3339 UTC |
+| `modified_by` | string | yes | |
+| `modified_at` | string | yes | RFC 3339 UTC |
+
+Example:
+
+```json
+[
+  {
+    "id": 0,
+    "type": "roomtone",
+    "position": 0,
+    "template": { "lights": { "1": { "warm": 204, "cool": 0 }, "2": { "brightness": 204 } } },
+    "state": "running",
+    "muted": false,
+    "respawns": -1,
+    "created_by": "system",
+    "created_at": "2026-08-28T10:00:00Z",
+    "modified_by": "system",
+    "modified_at": "2026-08-28T10:00:00Z"
+  },
+  {
+    "id": 1,
+    "type": "js",
+    "position": 1,
+    "script": "function update(state) { ... }",
+    "state": "running",
+    "muted": false,
+    "ports": [ { "proto": "udp", "host": "0.0.0.0", "port": 41234 } ],
+    "respawns": 0,
+    "created_by": "alice",
+    "created_at": "2026-08-28T10:05:00Z",
+    "modified_by": "alice",
+    "modified_at": "2026-08-28T10:05:00Z"
+  }
+]
+```
+
+### 3.3 HealthNode — per-node runtime status
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | int64 | |
+| `state` | string | `running` \| `error` \| `restarting` |
+| `muted` | bool | |
+| `error` | string | omitted when clean |
+| `uptime_s` | uint64 | seconds since last STATUS; omitted on roomtone |
+| `respawns` | int64 | `-1` on roomtone |
+
+### 3.4 RadioHealth — per base-station stats
+
+| Field | Type |
+|---|---|
+| `name` | string |
+| `connected` | bool |
+| `port` | string (omitted when disconnected) |
+| `channel` | uint8 |
+| `rate` | uint8 |
+| `pps` | float64 |
+| `drain` | float64 |
+| `qdepth` | uint16 |
+| `tx_total` | uint32 |
+| `dropped` | uint32 |
+| `tx_err` | uint32 |
+| `tx_fail` | uint32 |
+| `lat_avg_us` | uint32 |
+| `lat_max_us` | uint32 |
+
+### 3.5 PublicEntry — token registry entry (no secrets)
+
+Secrets are never exposed: `sha256` and integrity fields are stripped server-side.
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | string | 12 hex chars; stable public handle |
+| `name` | string | |
+| `permissions` | string[] | omitted when empty |
+| `tags` | string[] | omitted when empty |
+| `created_at` | string | RFC 3339 |
+| `expires_at` | string | RFC 3339; **omitted** when never expires |
+| `minted_by` | string | omitted when minted by bootstrap/dev token |
+| `minted_at` | string | RFC 3339 |
+| `revoked_at` | string | RFC 3339; omitted when active |
+
+Array order is unspecified (map iteration).
+
+---
+
+## 4. Endpoints
+
+### 4.1 Scene
+
+#### GET `/v1/scene`
+
+Returns every node as `ShaderDescriptor[]` in scene order (roomtone first).
+
+| Status | Body |
+|---|---|
+| `200` | `[ShaderDescriptor]` (§3.2) |
+
+#### DELETE `/v1/scene`
+
+Removes **every** non-room shader. Roomtone survives. No body.
+
+| Status | Body |
+|---|---|
+| `204` | — |
+
+#### POST `/v1/scene/shader`
+
+Create a shader at an insertion position.
+
+Request:
+
+```json
+{
+  "type": "js",
+  "script": "function update(state) { ... }",
+  "position": "bottom"
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `type` | string | yes | `"js"` only (the only creatable type today; anything else → `400 bad_type`) |
+| `script` | string | yes | compiled by the sandbox (`--check`) before acceptance |
+| `position` | `int` \| `"top"` \| `"bottom"` \| `null` | no | default `"bottom"` |
+
+Position semantics: `"top"` inserts at index 1 (immediately after roomtone); `"bottom"`
+and any unrecognized string append at the end; integers are clamped to `[1, len(scene)]`
+(0 behaves as 1).
+
+| Status | Body |
+|---|---|
+| `201` | `ShaderDescriptor` of the new node |
+| `400` | `bad_type` — `type` missing or not `"js"` |
+| `400` | `js_compile` — script failed sandbox compile |
+| `400` | `bad_body` — malformed JSON |
+| `413` | `too_large` — body > 256 KiB |
+| `500` | `internal` |
+
+#### GET `/v1/scene/health`
+
+Runtime status plus radio telemetry; the introspection endpoint.
+
+| Status | Body |
+|---|---|
+| `200` | `{ "nodes": [HealthNode], "radios": [RadioHealth], "dry_run": bool }` |
+
+`dry_run: true` (simulation mode) → `radios` is always `[]`.
+
+#### GET `/v1/scene/ws`
+
+WebSocket upgrade — live scene state stream. See §5.
+
+### 4.2 Shaders
+
+`{id}` is an integer; non-numeric ids are `404` (never aliased to the roomtone).
+
+#### GET `/v1/shader/{id}`
+
+| Status | Body |
+|---|---|
+| `200` | `ShaderDescriptor` |
+| `404` | `not_found` — "no such shader" |
+
+#### PUT `/v1/shader/{id}`
+
+Two modes, selected by `id`:
+
+**`id > 0` — replace script.** The previous script becomes the last-known-good (rollback
+budget); the new one runs immediately.
+
+Request:
+
+```json
+{ "script": "function update(state) { ... }" }
+```
+
+| Status | Body |
+|---|---|
+| `200` | updated `ShaderDescriptor` |
+| `400` | `js_compile` |
+| `404` | `not_found` |
+| `413` | `too_large` |
+
+**`id == 0` — merge roomtone template.** The body is a **delta** (merge) over the running
+template: only named lights/channels change; an empty or light-less body changes nothing.
+There is no wildcard key — every light must be named.
+
+Request:
+
+```json
+{ "lights": { "1": { "warm": 255, "cool": 128 } } }
+```
+
+Values are `uint8` (0–255). Channel names must exist on the light.
+
+| Status | Body |
+|---|---|
+| `200` | roomtone `ShaderDescriptor` (with current `template`) |
+| `400` | `bad_template` — unknown light id or channel name |
+
+#### DELETE `/v1/shader/{id}`
+
+| Status | Body |
+|---|---|
+| `204` | — |
+| `404` | `not_found` |
+| `409` | `roomtone` — id 0 cannot be deleted |
+
+#### POST `/v1/shader/{id}/position`
+
+Move a shader to an absolute position. Request/`position` rules as in §4.1 create.
+
+```json
+{ "position": 2 }
+```
+
+| Status | Body |
+|---|---|
+| `204` | — |
+| `404` | `not_found` |
+| `409` | `roomtone` — "roomtone position is fixed" |
+
+#### POST `/v1/shader/{id}/muted`
+
+Mute/unmute a shader (pauses its output; it keeps executing).
+
+Request:
+
+```json
+{ "muted": true }
+```
+
+| Status | Body |
+|---|---|
+| `204` | — |
+| `400` | `bad_body` — `muted` missing (field is required) |
+| `404` | `not_found` |
+| `409` | `roomtone` — "roomtone cannot be muted" |
+
+### 4.3 Lights
+
+#### GET `/v1/lights`
+
+Physical light inventory from the boot config (`lights.json`). Channels are an **ordered
+array** — array index is the channel ordinal on the wire (bit position in the packed
+state's channel mask).
+
+| Status | Body |
+|---|---|
+| `200` | `{ "id_width": int, "lights": [ { "id": int, "type": string, "channels": [ { "name": string, "depth": int } ] } ] }` |
+
+`id_width` is `1` or `2` (bytes per light id on the wire); `depth` is the channel bit-depth
+(1–8).
+
+### 4.4 Tokens
+
+All token endpoints additionally require the `mint` permission (§1). `403 forbidden`
+when absent.
+
+#### GET `/v1/tokens`
+
+| Status | Body |
+|---|---|
+| `200` | `[PublicEntry]` (§3.5) |
+
+#### POST `/v1/tokens`
+
+Mint a token. The plaintext secret is returned **exactly once** — the server only stores
+its SHA-256.
+
+Request:
+
+```json
+{
+  "name": "ci-bot",
+  "expires_in_s": 604800,
+  "permissions": ["mint"],
+  "tags": ["ci"]
+}
+```
+
+| Field | Type | Required | Notes |
+|---|---|---|---|
+| `name` | string | yes | must match `^[a-z0-9-]{1,24}$` |
+| `expires_in_s` | int64 | no | `0`/absent = permanent; negative = `400` |
+| `permissions` | string[] | no | empty = full access |
+| `tags` | string[] | no | |
+
+Response (`201 Created`):
+
+```json
+{
+  "id": "1a2b3c4d5e6f",
+  "name": "ci-bot",
+  "token": "arclamp-ci-bot-<43 base64url chars>",
+  "permissions": ["mint"],
+  "tags": ["ci"],
+  "expires_at": "2026-09-04T10:00:00Z",   // null when permanent
+  "minted_by": "f0e1d2c3b4a5",             // "" for bootstrap/dev-token mints
+  "minted_at": "2026-08-28T10:00:00Z"
+}
+```
+
+| Status | Body |
+|---|---|
+| `201` | mint response above |
+| `400` | `bad_name` — name pattern violation **or** negative expiry |
+| `400` | `bad_body` |
+| `403` | `forbidden` |
+| `413` | `too_large` |
+
+#### DELETE `/v1/tokens/{id}`
+
+Soft-revoke the token **and its entire `minted_by` subtree** (cascade). Entries stay in
+the registry (marked `revoked_at`).
+
+| Status | Body |
+|---|---|
+| `200` | `{ "revoked": ["<id>", ...], "count": int }` — root first, then descendants, depth-first |
+| `400` | `bad_id` — empty id |
+| `404` | `not_found` — "no such token" |
+
+---
+
+## 5. WebSocket stream — `GET /v1/scene/ws`
+
+Server→client broadcast of the **final scene state** at the pump cadence (100 Hz,
+latest-value). The client connection is receive-only: inbound frames are read and
+discarded.
+
+| Query param | Effect |
+|---|---|
+| `full=json` | text frames, JSON object graph (below) |
+| *(absent)* | binary frames, packed state `format_rev 1` (below) |
+
+Auth: `Authorization: Bearer …` header or `?access_token=…` (§1). Origin policy = CORS
+policy (§2).
+
+Delivery semantics: latest-value with bounded buffering. Per-client buffer is 8 frames;
+a slow client's **oldest** frame is dropped rather than back-pressuring the scene.
+Write deadline 250 ms per frame; on shutdown the server sends a normal WebSocket close.
+
+### 5.1 JSON frames (`?full=json`) — text messages
+
+Complete state: every light, every channel present (missing = 0).
+
+```json
+{
+  "initial_time": 1724842800000,
+  "lights": [
+    { "id": 1, "channels": { "warm": 204, "cool": 0 } },
+    { "id": 2, "channels": { "brightness": 204 } }
+  ]
+}
+```
+
+`initial_time` is epoch milliseconds; `channel` values are 0–255.
+
+### 5.2 Binary frames — packed state, `format_rev` 1
+
+```
+u64 LE  initial_time (epoch ms)
+u16 LE  light_count
+u16 LE  format_rev (must be 1)
+-- per light, in config order --
+id      u8  (id_width=1) | u16 LE (id_width=2)
+u8      chan_mask — bit b set = channel ordinal b present (complete state ⇒ all bits set)
+u8 ×N   channel values, one per set bit, lowest ordinal first (channel order per GET /v1/lights)
+```
+
+---
+
+## 6. Errors — status / code table
+
+All error bodies are `{ "error": string, "code": string }` (§3.1).
+
+| Status | Code | Trigger |
+|---|---|---|
+| `400` | `bad_body` | malformed JSON; missing required field (`muted`) |
+| `400` | `js_compile` | script failed sandbox `--check` compile |
+| `400` | `bad_template` | roomtone PUT names an unknown light id or channel |
+| `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
+| `400` | `bad_id` | empty token id path segment |
+| `401` | `unauthorized` | missing / unrecognized token |
+| `403` | `forbidden` | action requires `mint` permission |
+| `404` | `not_found` | unknown shader / token / non-numeric shader id |
+| `409` | `roomtone` | protected operation on id 0 (delete/position/mute) |
+| `413` | `too_large` | request body > 256 KiB |
+| `500` | `internal` | unexpected server failure |
+| `503` | `service` | auth provider unavailable |
+
+Limits & resilience notes:
+
+- Request bodies are capped at **256 KiB**; oversize is rejected (`413`), never truncated
+  into a partial decode.
+- Script compile check is bounded at **5 s**; a hung/absent check binary is treated as a
+  best-effort accept — the runtime watchdog, not the pre-check, is the trust boundary.
+- Positions: integers are clamped; `0` behaves as `"top"`; unrecognized strings behave
+  as `"bottom"`.
+
+---
+
+## 7. Audit log
+
+Every mutating request appends one JSON line per action to the audit destination
+(`-audit` flag; default `audit.log`, empty = stdout).
+
+```json
+{ "ts": "2026-08-28T10:05:00Z", "user": "alice (token 1a2b3c4d5e6f)", "action": "shader.move", "shader_id": 3, "from": "1", "to": "2" }
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `ts` | string | RFC 3339 UTC |
+| `user` | string | `"<name> (token <id>)"` for registry-token callers; the dev token has no id, so it logs as `"dev ()"` |
+| `action` | string | see below |
+| `shader_id` | int64 | scene/shader actions |
+| `from`, `to` | string | `shader.move` only |
+| `token_id` | string | `token.mint` / `token.revoke` |
+| `target` | string | `token.mint` (the new token's name) |
+
+Actions: `scene.delete`, `scene.create`, `shader.put`, `shader.delete`, `shader.move`,
+`shader.mute`, `shader.unmute`, `roomtone.set` (only when the body names ≥ 1 light),
+`token.mint`, `token.revoke` (one line **per** revoked id, cascaded descendants
+included).
+
+---
+
+## 8. Examples
+
+```bash
+# List scene
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/scene
+
+# Create a shader at the top of the stack
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"type":"js","script":"function update(s){ return s; }","position":"top"}' \
+  http://localhost:8080/v1/scene/shader
+
+# Merge roomtone (delta: only light 1 warm is touched)
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"lights":{"1":{"warm":255}}}' http://localhost:8080/v1/shader/0
+
+# Mute shader 2
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"muted":true}' http://localhost:8080/v1/shader/2/muted
+
+# Mint an API token (mint permission required)
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"ops","expires_in_s":86400,"permissions":["mint"]}' \
+  http://localhost:8080/v1/tokens
+
+# Live JSON state stream
+wscat -c "ws://localhost:8080/v1/scene/ws?full=json&access_token=$TOKEN"
+```

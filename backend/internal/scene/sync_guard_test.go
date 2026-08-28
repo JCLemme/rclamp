@@ -71,7 +71,7 @@ func chainRun(t *testing.T, scripts []string, probe *measure.Probe, sink *measur
 
 	var ids []int64
 	for _, s := range scripts {
-		id, err := m.AddShader(s, 1, "sync")
+		id, err := m.AddShader("js", s, 1, "sync")
 		if err != nil {
 			cancel()
 			t.Fatalf("AddShader: %v", err)

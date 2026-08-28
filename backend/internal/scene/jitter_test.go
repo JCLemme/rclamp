@@ -87,7 +87,7 @@ func TestJitterPipeline(t *testing.T) {
 
 	var ids []int64
 	for _, script := range []string{gradShader, repaintShader, passthroughShader, passthroughShader} {
-		id, err := m.AddShader(script, 1, "jitter")
+		id, err := m.AddShader("js", script, 1, "jitter")
 		if err != nil {
 			t.Fatalf("AddShader: %v", err)
 		}
