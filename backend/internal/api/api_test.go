@@ -55,9 +55,12 @@ func newTestStore(t *testing.T) *auth.TokenStore {
 
 func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 	t.Helper()
-	cfgRaw := `{"id_width":1,"lights":[
-      {"id":1,"type":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-      {"id":33,"type":"par30","channels":{"brightness":8}}]}`
+	cfgRaw := `{"id_width":1,"light_types":[
+      {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
+      {"name":"par30","channels":{"brightness":8}}],
+ "lights":[
+      {"id":1,"type":"br30"},
+      {"id":33,"type":"par30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -136,6 +139,9 @@ func TestAPIFlow(t *testing.T) {
 	}
 	if !strings.Contains(body, `"name":"red"`) || !strings.Contains(body, `"name":"green"`) {
 		t.Fatalf("lights not ordered-channeled: %s", body)
+	}
+	if !strings.Contains(body, `"tags":[]`) || !strings.Contains(body, `"coords":""`) {
+		t.Fatalf("lights missing tags/coords: %s", body)
 	}
 
 	// create a shader
@@ -274,7 +280,7 @@ func TestCreateRequiresType(t *testing.T) {
 // empty allowlist = dev permissive "*", non-empty = echo an allowed origin,
 // and a disallowed origin gets no Allow-Origin header (M5).
 func TestCORSAllowlist(t *testing.T) {
-	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8}}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -348,7 +354,7 @@ func TestCORSAllowlist(t *testing.T) {
 // is unavailable (exit 2 / cannot start): the compile pre-check is best-effort,
 // the runtime heal path is the trust boundary (M6).
 func TestCheckBestEffort(t *testing.T) {
-	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8}}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -452,7 +458,7 @@ func TestModifiedByAtPopulated(t *testing.T) {
 // TestAuditLineHasTs ensures every audit line carries a §11 ts timestamp
 // (item 32).
 func TestAuditLineHasTs(t *testing.T) {
-	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8}}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -482,7 +488,7 @@ func TestAuditLineHasTs(t *testing.T) {
 }
 
 func TestHealthPayload(t *testing.T) {
-	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -544,7 +550,7 @@ func TestHealthDryRun(t *testing.T) {
 // a full-access token, enforce mint permission (403 for a non-mint token), and
 // revoke-with-cascade over the API.
 func TestTokenAPI(t *testing.T) {
-	cfgRaw := `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8}}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)

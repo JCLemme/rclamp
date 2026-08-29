@@ -223,20 +223,30 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 
 ```jsonc
 {
+  "light_types": [
+    { "name": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
+    { "name": "par30", "channels": { "brightness":8 } }
+  ],
   "lights": [
-    { "id": 1,   "type": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
-    { "id": 2,   "type": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
-    { "id": 33,  "type": "par30", "channels": { "brightness":8 } }
+    { "id": 1,  "type": "br30",  "tags": [], "coords": "" },
+    { "id": 2,  "type": "br30",  "tags": [], "coords": "" },
+    { "id": 33, "type": "par30", "tags": [], "coords": "" }
   ]
 }
 ```
 
-- `id` must be unique. `channels` is an **ordered map of channel name → bit depth**
-  (`8` → 0..255; a future `16` → 0..65535). The map's key order in the JSON *is* the
-  channel order used by the wire codec, so the reader must preserve it — Go's
-  `encoding/json` map drops order, so the config decoder uses an ordered-map type
-  (custom `UnmarshalJSON`). Channel names are the shared vocabulary across light types:
-  BR30s define `red, green, blue, cold, warm`; PAR30s define `brightness`.
+- `light_types` maps a **type name → ordered map of channel name → bit depth** (`8` →
+  0..255; a future `16` → 0..65535). The map's key order in the JSON *is* the channel
+  order used by the wire codec, so the reader must preserve it — Go's `encoding/json`
+  map drops order, so the config decoder uses an ordered-map type (custom
+  `UnmarshalJSON`). Channel names are the shared vocabulary across light types: BR30s
+  define `red, green, blue, cold, warm`; PAR30s define `brightness`.
+- Lights in `lights` name a `type` — the loader **duplicates** that type's channel
+  layout into each light, so the runtime model still carries the full ordered channel
+  map per light (and `GET /v1/lights` still returns one). An unrecognized `type` is a
+  boot error. Type names must be unique.
+- `id` must be unique. `tags` is an array of free-form strings (placement/function
+  annotations); `coords` is a free-form string (physical placement, empty for now).
 - **The config is authoritative for:** how many lights exist, what they are, and their
   channel layout. The roomtone template uses config to build the blank state.
 - The orchestrator loads it at boot and exposes it via `GET /v1/lights`.
@@ -641,14 +651,19 @@ frame, at the next `format_rev` bump (the same bump that widens `id` and channel
 
   ```js
   { initial_time: 1710000000000,
-    lights: [ { id: 1, channels: { red: 0, green: 0, blue: 0, cold: 255, warm: 255 } } ] }
+    lights: [ { id: 1, channels: { red: 0, green: 0, blue: 0, cold: 255, warm: 255 },
+                tags: [ "kitchen" ], coords: "" } ] }
   ```
 
   The state a shader receives is the **complete final output of the upstream node** — every
   light and every channel is present (the orchestrator finished the producer's partial by
-  defaulting the rest to 0 before it reached the mailbox, §8.2). Anything the shader does
-  not list in its return is defaulted to 0 on the way out too: there is **no implicit
-  carry-over** from input to output — pass-through is always explicit.
+  defaulting the rest to 0 before it reached the mailbox, §8.2). Each light also carries
+  its **static metadata from `lights.json`**: `tags` (array of strings, always an array,
+  possibly empty) and `coords` (string, possibly empty). These are **read-only**: the
+  shader's return path only accepts `id` + `channels`, so tags/coords written by a shader
+  are dropped and never reach the wire. Anything the shader does not list in its return is
+  defaulted to 0 on the way out too: there is **no implicit carry-over** from input to
+  output — pass-through is always explicit.
 - **Out of V8:** `update()` returns the same name-keyed shape; a partial like `{ cold: 255 }` is fine and
   sets exactly that one channel — every channel it does not name will be **0 (off)** in
   the emitted state. Pass-through is the shader's job: read the input state and copy the

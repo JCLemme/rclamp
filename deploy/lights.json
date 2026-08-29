@@ -1,610 +1,347 @@
 {
   "id_width": 1,
+  "light_types": [
+    {
+      "name": "br30",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    }
+  ],
   "lights": [
     {
       "id": 1,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 2,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 3,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 4,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 5,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 6,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 7,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 8,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 9,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 10,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 11,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 12,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 13,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 14,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 15,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 16,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 17,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 18,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 19,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 20,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 21,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 22,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 23,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 24,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 25,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 26,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 27,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 28,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 29,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 30,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 31,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 32,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 33,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 34,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 35,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 36,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 37,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 38,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 39,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 40,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 41,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 42,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 43,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 44,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 45,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 46,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 47,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 48,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 49,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 50,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 51,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 52,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 53,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 54,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     },
     {
       "id": 55,
       "type": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "tags": [],
+      "coords": ""
     }
   ]
 }

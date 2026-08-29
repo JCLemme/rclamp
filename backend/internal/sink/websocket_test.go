@@ -14,7 +14,7 @@ import (
 	"arclamp/internal/state"
 )
 
-const testLayoutJSON = `{"id_width":1,"lights":[{"id":1,"type":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}]}`
+const testLayoutJSON = `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}],"lights":[{"id":1,"type":"br30"}]}`
 
 // TestShutdownNoDoubleClose regression: closing the hub must not panic with a
 // "close of closed channel". CloseAll closes the conn and the client channel,

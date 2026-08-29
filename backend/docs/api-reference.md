@@ -337,10 +337,11 @@ state's channel mask).
 
 | Status | Body |
 |---|---|
-| `200` | `{ "id_width": int, "lights": [ { "id": int, "type": string, "channels": [ { "name": string, "depth": int } ] } ] }` |
+| `200` | `{ "id_width": int, "lights": [ { "id": int, "type": string, "tags": [string], "coords": string, "channels": [ { "name": string, "depth": int } ] } ] }` |
 
 `id_width` is `1` or `2` (bytes per light id on the wire); `depth` is the channel bit-depth
-(1–8).
+(1–8). `tags` is the light's static string-tag array (always an array, possibly empty);
+`coords` is a free-form string (empty when unset).
 
 ### 4.4 Tokens
 

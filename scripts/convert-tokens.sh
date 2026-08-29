@@ -97,7 +97,7 @@ umask 077
 # Ops token: full access (no permissions = everything, incl. mint). This is the
 # manual bootstrap token the operator keeps — everything else mints via the API.
 log "minting ops token (full access)..."
-OPS_TOKEN="$("$BIN" token mint ops --tokens "$REGISTRY" --token-key "$KEY_FILE")"
+OPS_TOKEN="$("$BIN" token mint --tokens "$REGISTRY" --token-key "$KEY_FILE" ops)"
 OPS_LINE="ops $(date -u +%FT%TZ)"
 printf '%s\n%s\n' "$OPS_LINE" "$OPS_TOKEN" >> "$SECRETS_FILE"
 log "ops token saved to $SECRETS_FILE (gitignored; shown once here):"
@@ -106,7 +106,7 @@ echo "$OPS_TOKEN"
 if (( ! OPS_ONLY )); then
 	# Demo token: full access today (permissions are inert schema besides mint).
 	log "minting demo token (full access)..."
-	DEMO_TOKEN="$("$BIN" token mint demo --tokens "$REGISTRY" --token-key "$KEY_FILE")"
+	DEMO_TOKEN="$("$BIN" token mint --tokens "$REGISTRY" --token-key "$KEY_FILE" demo)"
 	DEMO_LINE="demo $(date -u +%FT%TZ)"
 	printf '%s\n%s\n' "$DEMO_LINE" "$DEMO_TOKEN" >> "$SECRETS_FILE"
 	log "demo token saved to $SECRETS_FILE (gitignored; shown once here):"

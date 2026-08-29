@@ -12,10 +12,14 @@ func testConfig(t *testing.T) *Config {
 	t.Helper()
 	raw := `{
   "id_width": 1,
+  "light_types": [
+    { "name": "br30", "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
+    { "name": "par30", "channels": { "brightness":8 } }
+  ],
   "lights": [
-    { "id": 1, "type": "br30", "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
-    { "id": 2, "type": "br30", "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
-    { "id": 33, "type": "par30", "channels": { "brightness":8 } }
+    { "id": 1, "type": "br30" },
+    { "id": 2, "type": "br30" },
+    { "id": 33, "type": "par30" }
   ]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
@@ -26,7 +30,7 @@ func testConfig(t *testing.T) *Config {
 
 func TestConfigChannelOrderPreserved(t *testing.T) {
 	var c Config
-	b := []byte(`{"id_width":1,"lights":[{"id":5,"type":"x","channels":{"cold":8,"warm":8,"red":8}}]}`)
+	b := []byte(`{"id_width":1,"light_types":[{"name":"x","channels":{"cold":8,"warm":8,"red":8}}],"lights":[{"id":5,"type":"x"}]}`)
 	c.UnmarshalJSON(b)
 	lc := c.Lights[0]
 	want := []string{"cold", "warm", "red"}
@@ -245,7 +249,7 @@ func TestUnpackOversizeMask(t *testing.T) {
 // rejected at config decode: chan_mask is 8 bits (format_rev 1), so a wider
 // channel set would overflow Pack (M2).
 func TestRejectTooManyChannels(t *testing.T) {
-	raw := `{"id_width":1,"lights":[{"id":1,"type":"x","channels":{"a":8,"b":8,"c":8,"d":8,"e":8,"f":8,"g":8,"h":8,"i":8}}]}`
+	raw := `{"id_width":1,"light_types":[{"name":"x","channels":{"a":8,"b":8,"c":8,"d":8,"e":8,"f":8,"g":8,"h":8,"i":8}}],"lights":[{"id":1,"type":"x"}]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err == nil {
 		t.Fatal("expected error for 9-channel light")
@@ -254,7 +258,7 @@ func TestRejectTooManyChannels(t *testing.T) {
 
 // TestPackUnpackIDWidth2 exercises the 2-byte id-width path of the codec.
 func TestPackUnpackIDWidth2(t *testing.T) {
-	raw := `{"id_width":2,"lights":[{"id":300,"type":"x","channels":{"red":8,"blue":8}}]}`
+	raw := `{"id_width":2,"light_types":[{"name":"x","channels":{"red":8,"blue":8}}],"lights":[{"id":300,"type":"x"}]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		t.Fatal(err)
@@ -357,5 +361,140 @@ func TestPackCountsSerializedLights(t *testing.T) {
 	}
 	if len(back.Lights) != 2 || back.Lights[0].ID != 1 || back.Lights[1].ID != 33 {
 		t.Fatalf("roundtrip lights = %+v", back.Lights)
+	}
+}
+
+// TestLightTypesResolveChannels ensures each light's Channels are duplicated
+// from its type's layout at load, that tags/coords decode, and that the
+// per-light copy is independent (mutating one light cannot affect another of
+// the same type).
+func TestLightTypesResolveChannels(t *testing.T) {
+	raw := `{"id_width":1,"light_types":[
+	  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
+	  {"name":"par30","channels":{"brightness":8}}],
+	 "lights":[
+	  {"id":1,"type":"br30","tags":["kitchen","pendant"],"coords":"2.5,1.0"},
+	  {"id":2,"type":"br30"},
+	  {"id":33,"type":"par30","tags":[],"coords":""}]}`
+	var c Config
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.LightTypes) != 2 || c.LightTypes[0].Name != "br30" {
+		t.Fatalf("light_types = %+v", c.LightTypes)
+	}
+	l1 := c.Lights[0]
+	wantNames := []string{"red", "green", "blue", "cold", "warm"}
+	if !reflect.DeepEqual(l1.Channels.Names, wantNames) {
+		t.Fatalf("br30 names = %v, want %v", l1.Channels.Names, wantNames)
+	}
+	if l1.Channels.Depth["cold"] != 8 || l1.Channels.Depth["warm"] != 8 {
+		t.Fatalf("br30 depths = %v", l1.Channels.Depth)
+	}
+	if want := []string{"kitchen", "pendant"}; !reflect.DeepEqual(l1.Tags, want) {
+		t.Fatalf("tags = %v, want %v", l1.Tags, want)
+	}
+	if l1.Coords != "2.5,1.0" {
+		t.Fatalf("coords = %q", l1.Coords)
+	}
+	if len(c.Lights[1].Tags) != 0 || c.Lights[1].Coords != "" {
+		t.Fatalf("omitted tags/coords = %v, %q", c.Lights[1].Tags, c.Lights[1].Coords)
+	}
+	par := c.Lights[2]
+	if !reflect.DeepEqual(par.Channels.Names, []string{"brightness"}) {
+		t.Fatalf("par names = %v", par.Channels.Names)
+	}
+	if par.Tags == nil || len(par.Tags) != 0 {
+		t.Fatalf("empty tags should decode non-nil, got %#v", par.Tags)
+	}
+	// The per-light copy must be independent of the type's and of other lights'.
+	l1.Channels.Names[0] = "RED"
+	l1.Channels.Depth["red"] = 16
+	if c.LightTypes[0].Channels.Depth["red"] != 8 {
+		t.Fatal("mutating a light mutated the type layout")
+	}
+	if c.Lights[1].Channels.Names[0] != "red" || c.Lights[1].Channels.Depth["red"] != 8 {
+		t.Fatal("mutating a light mutated a sibling light")
+	}
+}
+
+// TestRejectUnknownLightType ensures a light whose type names no entry in
+// light_types is rejected at config decode.
+func TestRejectUnknownLightType(t *testing.T) {
+	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[
+	  {"id":1,"type":"br30"},
+	  {"id":2,"type":"par30"}]}`
+	var c Config
+	if err := json.Unmarshal([]byte(raw), &c); err == nil {
+		t.Fatal("expected unknown-type error")
+	}
+}
+
+// TestRejectDuplicateLightType ensures two light_types entries sharing a name
+// are rejected at config decode.
+func TestRejectDuplicateLightType(t *testing.T) {
+	raw := `{"id_width":1,"light_types":[
+	  {"name":"br30","channels":{"red":8}},
+	  {"name":"br30","channels":{"blue":8}}],
+	 "lights":[]}`
+	var c Config
+	if err := json.Unmarshal([]byte(raw), &c); err == nil {
+		t.Fatal("expected duplicate-type error")
+	}
+}
+
+
+// TestToJSObjectEmitsMetadata ensures tags/coords from the layout reach the
+// JS-visible object per light. The shader return path only decodes id +
+// channels, so shaders cannot write these fields back (read-only by
+// construction).
+func TestToJSObjectEmitsMetadata(t *testing.T) {
+	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
+	 "lights":[{"id":1,"type":"br30","tags":["kitchen"],"coords":"2.5,1.0"},
+	           {"id":2,"type":"br30"}]}`
+	var c Config
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	layout := LayoutFromConfig(&c)
+	if !reflect.DeepEqual(layout.Tags[1], []string{"kitchen"}) {
+		t.Fatalf("layout tags[1] = %#v", layout.Tags[1])
+	}
+	if layout.Coords[1] != "2.5,1.0" {
+		t.Fatalf("layout coords[1] = %q", layout.Coords[1])
+	}
+	st := &State{InitialTime: 5, Lights: []LightState{
+		{ID: 1, Channels: map[string]uint8{"red": 1}},
+		{ID: 2, Channels: map[string]uint8{"red": 2}},
+	}}
+	obj := st.ToJSObject(layout)
+	lights := obj["lights"].([]map[string]any)
+	if !reflect.DeepEqual(lights[0]["tags"], []string{"kitchen"}) {
+		t.Fatalf("light1 tags = %#v", lights[0]["tags"])
+	}
+	if lights[0]["coords"] != "2.5,1.0" {
+		t.Fatalf("light1 coords = %#v", lights[0]["coords"])
+	}
+	// Omitted tags decode to an empty array, never null: l.tags.map works
+	// unconditionally in shaders.
+	if tags, ok := lights[1]["tags"].([]string); !ok || len(tags) != 0 {
+		t.Fatalf("light2 tags = %#v, want empty array", lights[1]["tags"])
+	}
+	if lights[1]["coords"] != "" {
+		t.Fatalf("light2 coords = %#v", lights[1]["coords"])
+	}
+	// Metadata is not state: it must never leak into the wire codec.
+	packed, err := Pack(st, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := Unpack(packed, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ls := range back.Lights {
+		if len(ls.Channels) != 1 {
+			t.Fatalf("unpacked light %d channels = %v", ls.ID, ls.Channels)
+		}
 	}
 }

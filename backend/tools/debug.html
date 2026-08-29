@@ -6,6 +6,7 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <title>arclamp — debug console</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
 <style>
   :root { color-scheme: dark; }
   body { font: 14px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 0; background: #14161a; color: #d8dde4; }
@@ -59,6 +60,20 @@
   .drag-handle.dragging { cursor: grabbing; opacity: .45; }
   tr.drop-before td { box-shadow: inset 0 2px 0 #6aa2ff; }
   tr.drop-after td { box-shadow: inset 0 -2px 0 #6aa2ff; }
+  /* CodeMirror shader editor: dark, no wrap, fixed height, numbers. */
+  .CodeMirror { width: 100%; height: 320px; background: #0d1016; color: #d8dde4; border: 1px solid #2c313b; border-radius: 4px; font: 13px/1.5 ui-monospace, monospace; }
+  .CodeMirror-gutters { background: #101318; border-right: 1px solid #262b35; }
+  .CodeMirror-linenumber { color: #55606f; }
+  .CodeMirror-cursor { border-left-color: #d8dde4; }
+  .CodeMirror-selected { background: #26324a; }
+  .CodeMirror .cm-keyword { color: #c792ea; }
+  .CodeMirror .cm-def, .CodeMirror .cm-variable { color: #d8dde4; }
+  .CodeMirror .cm-string { color: #a5d6a7; }
+  .CodeMirror .cm-number { color: #ffd166; }
+  .CodeMirror .cm-comment { color: #6b7686; }
+  .CodeMirror .cm-operator { color: #89ddff; }
+  .CodeMirror .cm-property, .CodeMirror .cm-function { color: #82aaff; }
+  .CodeMirror .cm-tag { color: #f07178; }
 </style>
 </head>
 <body>
@@ -67,7 +82,7 @@
 <section>
   <h2>Connection</h2>
   <label>Server <input id="srv" type="text"></label>
-  <label>Token <input id="tok" type="text" value="arclamp-demo-B_XnxBFeH8gzGpcDqWd2N5N6iIxy7PyeD8CjC1Z1r9E"></label>
+  <label>Token <input id="tok" type="text" value="arclamp-demo-ZXky3Bfvfs2qn8kAlSJ8gykqIj_o5u8yNekFGgYqSZk"></label>
   <label style="font-size:12px"><input id="rem" type="checkbox"> remember token</label>
   <button id="connect">Connect / load</button>
   <span id="status" class="ok"></span>
@@ -84,7 +99,7 @@
 
 <section>
   <h2>Roomtone (shader 0)</h2>
-  <div class="hint">Per-light roomtone: move a slider, Apply merges it into the running template — only what you change moves.</div>
+  <div class="hint">One set of roomtone sliders for all lights: move a channel and Apply writes it to every light that has that channel — only the channels you touch move.</div>
   <div id="roombox">
     <div id="roomSliders"></div>
     <button id="setroom">Apply roomtone</button>
@@ -101,7 +116,9 @@
 
 <section>
   <h2 id="editorTitle">Create a new shader</h2>
-  <textarea id="newScript" wrap="off" spellcheck="false" placeholder="function update(prev, current_time, initial_time) { ... return { lights: [...] }; }"></textarea>
+  <textarea id="newScript" wrap="off" spellcheck="false">function update(prev, current_time, initial_time) {
+  return { lights: [] };
+}</textarea>
   <label>position <input id="newPos" type="text" value="bottom" style="width:110px"></label>
   <button id="newShader">Create shader</button>
   <button id="abortEdit" hidden>Discard</button>
@@ -128,6 +145,8 @@
   <div class="stream" id="streamTbl"></div>
 </section>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/javascript/javascript.min.js"></script>
 <script>
 "use strict";
 let lightsById = {};
@@ -135,6 +154,25 @@ let channelOrder = {};
 let scene = [];
 let ws = null;
 const $ = (id) => document.getElementById(id);
+
+// Shader editor: CodeMirror when the CDN library loads, plain textarea
+// otherwise (the page keeps working fully offline).
+let editor = null;
+function getScript() { return editor ? editor.getValue() : $("newScript").value; }
+function setScript(v) { if (editor) { editor.setValue(v); editor.clearHistory(); } else { $("newScript").value = v; } }
+if (window.CodeMirror) {
+  editor = CodeMirror.fromTextArea($("newScript"), {
+    lineNumbers: true,
+    indentUnit: 2,
+    tabSize: 2,
+    indentWithTabs: false,
+    mode: "javascript",
+    spellcheck: false,
+    extraKeys: { Tab: "indentMore", "Shift-Tab": "indentLess" }
+  });
+  // Keep the create/edit title and Discard button honest as the draft changes.
+  editor.on("change", function () { setEditorState($("newScript").dataset.id || null); });
+}
 
 function setStatus(msg, cls) { const el = $("status"); el.textContent = msg; el.className = cls || "ok"; }
 function setErr(id, msg) { $(id).textContent = msg ? String(msg) : ""; }
@@ -165,19 +203,19 @@ function defaultServer() {
   // Prefer the host that served this page so the API is reachable from any
   // machine (localhost, 127.0.0.1, or the LAN IP); fall back to localhost.
   const host = window.location.hostname || "localhost";
-  return "//" + host + ":5440";
+  return "//" + host + ":8080";
 }
 function hostOf(url) {
-  // "//maggie:5440" or "http://maggie:5440" -> "maggie"
+  // "//maggie:8080" or "http://maggie:8080" -> "maggie"
   const m = url.replace(/^[a-z]+:\/\//i, "").replace(/^\/\//, "");
   const h = m.split(":")[0].split("/")[0];
   return h.toLowerCase();
 }
 function restoreLocal() {
   const pageHost = (window.location.hostname || "localhost").toLowerCase();
-  $("srv").value = "//" + pageHost + ":5440";
+  $("srv").value = "//" + pageHost + ":8080";
   // Only restore a saved server if it points at the same host that served the
-  // page; otherwise it's stale (e.g. old "//localhost:5440" seen from a remote
+  // page; otherwise it's stale (e.g. old "//localhost:8080" seen from a remote
   // machine) and would send the request to the wrong place.
   const s = localStorage.getItem("arclamp.srv");
   if (s && hostOf(s) === pageHost) $("srv").value = s;
@@ -196,8 +234,13 @@ function loadAll() {
       channelOrder[l.id] = l.channels.map(function (c) { return c.name; });
       const card = document.createElement("div");
       card.className = "light";
+      // tags/coords are static metadata from lights.json; show them when set.
+      const meta = [];
+      if (l.tags && l.tags.length) meta.push("tags: " + l.tags.map(esc).join(", "));
+      if (l.coords) meta.push("coords: " + esc(l.coords));
       card.innerHTML = "<b>#" + l.id + "</b> " + esc(l.type) + "<br>" +
-        l.channels.map(function (c) { return esc(c.name) + ":" + c.depth; }).join(" ");
+        l.channels.map(function (c) { return esc(c.name) + ":" + c.depth; }).join(" ") +
+        (meta.length ? "<br>" + meta.join(" &middot; ") : "");
       $("lights").appendChild(card);
     });
     renderRoomForm();
@@ -256,43 +299,67 @@ function renderPreview(lights) {
   });
 }
 
+// Roomtone editor: ONE set of channel sliders that applies to every light
+// with that channel. A slider becomes "touched" on the first user movement;
+// Apply writes only the touched channels (expanded to a per-light delta for
+// the union of lights that have the channel), so untouched channels keep
+// their running values. The server's template stays per-light.
+let roomTouched = new Set();
+
 function renderRoomForm() {
   const box = $("roomSliders");
   box.innerHTML = "";
+  roomTouched = new Set();
+  const group = document.createElement("div");
+  group.className = "room-group";
+  const lab = document.createElement("div");
+  lab.className = "room-group-label";
+  lab.textContent = "All lights (" + Object.keys(lightsById).length + ")";
+  group.appendChild(lab);
+  // Union of channels in first-seen light order (BR30s: red/green/blue/cold/
+  // warm, then PAR30s add brightness).
+  const chans = [];
   Object.keys(lightsById).forEach(function (id) {
-    const l = lightsById[id];
-    const group = document.createElement("div");
-    group.className = "room-group";
-    const lab = document.createElement("div");
-    lab.className = "room-group-label";
-    lab.textContent = "Light " + id;
-    group.appendChild(lab);
-    l.channels.forEach(function (c) {
-      const row = document.createElement("div");
-      row.className = "room-slider";
-      const clab = document.createElement("label");
-      clab.textContent = c.name;
-      const input = document.createElement("input");
-      input.type = "range"; input.min = 0; input.max = 255;
-      input.dataset.light = id; input.dataset.chan = c.name;
-      input.value = 0;
-      const val = document.createElement("span");
-      val.className = "val"; val.textContent = "0";
-      input.addEventListener("input", function () { val.textContent = input.value; });
-      row.appendChild(clab); row.appendChild(input); row.appendChild(val);
-      group.appendChild(row);
+    lightsById[id].channels.forEach(function (c) {
+      if (chans.indexOf(c.name) === -1) chans.push(c.name);
     });
-    box.appendChild(group);
   });
-  // Apply PUTs the whole slider map; the server merges it into the running
-  // template (lights/channels with unchanged values are idempotent re-sets).
+  chans.forEach(function (name) {
+    const row = document.createElement("div");
+    row.className = "room-slider";
+    const clab = document.createElement("label");
+    clab.textContent = name;
+    const input = document.createElement("input");
+    input.type = "range"; input.min = 0; input.max = 255;
+    input.dataset.chan = name;
+    input.value = 0;
+    const val = document.createElement("span");
+    val.className = "val"; val.textContent = "0";
+    input.addEventListener("input", function () {
+      val.textContent = input.value;
+      roomTouched.add(name);
+    });
+    row.appendChild(clab); row.appendChild(input); row.appendChild(val);
+    group.appendChild(row);
+  });
+  box.appendChild(group);
+  // Apply expands each touched channel to a delta for every light that has
+  // it (BR30s get red/green/blue/cold/warm, PAR30s only brightness).
   $("setroom").onclick = function () {
     const lights = {};
-    document.querySelectorAll("[data-light]").forEach(function (i) {
-      const id = i.dataset.light;
-      if (!lights[id]) lights[id] = {};
-      lights[id][i.dataset.chan] = +i.value || 0;
+    roomTouched.forEach(function (chan) {
+      const el = document.querySelector('[data-chan="' + chan + '"]');
+      if (!el) return;
+      const v = +el.value || 0;
+      Object.keys(lightsById).forEach(function (id) {
+        const has = lightsById[id].channels.some(function (c) { return c.name === chan; });
+        if (has) {
+          if (!lights[id]) lights[id] = {};
+          lights[id][chan] = v;
+        }
+      });
     });
+    if (!Object.keys(lights).length) return; // nothing touched, nothing to write
     api("/v1/shader/0", { method: "PUT", body: { lights: lights } })
       .then(loadAll)
       .catch(function (e) { setErr("roomerr", e.message); });
@@ -310,11 +377,21 @@ function fillRoomtone() {
   if (typeof tpl === "string") { try { tpl = JSON.parse(tpl); } catch (e) { return; } }
   const lights = (tpl && tpl.lights) || null;
   if (!lights) return;
-  document.querySelectorAll("[data-light]").forEach(function (input) {
-    const lv = lights[input.dataset.light];
-    if (lv && typeof lv[input.dataset.chan] === "number") {
-      input.value = lv[input.dataset.chan];
-      input.dispatchEvent(new Event("input"));
+  // One slider per channel: seed it from the first light whose template
+  // entry carries the channel (the default roomtone is uniform). Direct
+  // value write, NOT an input event -- seeding must not mark channels
+  // "touched" (Apply sends only channels the user actually moved).
+  document.querySelectorAll("[data-chan]").forEach(function (input) {
+    const chan = input.dataset.chan;
+    let v = null;
+    Object.keys(lightsById).forEach(function (id) {
+      if (v !== null) return;
+      const lv = lights[id];
+      if (lv && typeof lv[chan] === "number") v = lv[chan];
+    });
+    if (v !== null) {
+      input.value = v;
+      input.parentNode.querySelector(".val").textContent = v;
     }
   });
 }
@@ -352,7 +429,7 @@ function renderScene() {
       });
       act.appendChild(handle);
       act.appendChild(btn("Edit", function () {
-        $("newScript").value = d.script;
+        setScript(d.script);
         $("newScript").dataset.id = d.id;
         setEditorState(d.id);
         window.scrollTo(0, document.body.scrollHeight);
@@ -449,15 +526,17 @@ function setEditorState(id) {
   const editing = id !== undefined && id !== null && id !== "";
   $("editorTitle").textContent = editing ? "Editing shader #" + id : "Create a new shader";
   $("newShader").textContent = editing ? "Save shader #" + id : "Create shader";
-  $("abortEdit").hidden = !(editing || $("newScript").value.length > 0);
+  $("abortEdit").hidden = !(editing || getScript() !== BLANK_SHADER);
 }
+
+const BLANK_SHADER = "function update(prev, current_time, initial_time) {\n  return { lights: [] };\n}";
 
 function resetEditor() {
   delete $("newScript").dataset.id;
-  $("newScript").value = "";
+  setScript(BLANK_SHADER);
   setErr("newErr", "");
   setEditorState(null);
-  $("newScript").focus();
+  (editor || $("newScript")).focus();
 }
 
 $("abortEdit").onclick = function () {
@@ -466,13 +545,16 @@ $("abortEdit").onclick = function () {
   setStatus(was ? ("discarded edit of shader #" + was) : "discarded draft", "ok");
 };
 
-// Keep the title/button honest as the draft is typed or cleared.
-$("newScript").addEventListener("input", function () {
-  setEditorState($("newScript").dataset.id || null);
-});
+// Plain-textarea fallback: keep the title/button honest (CodeMirror path
+// uses its own change handler wired at init).
+if (!window.CodeMirror) {
+  $("newScript").addEventListener("input", function () {
+    setEditorState($("newScript").dataset.id || null);
+  });
+}
 
 $("newShader").onclick = function () {
-  const script = $("newScript").value;
+  const script = getScript();
   const id = $("newScript").dataset.id;
   const onErr = function (e) { setErr("newErr", e.message); setEditorState(id || null); };
   if (id) {
@@ -489,37 +571,88 @@ $("newShader").onclick = function () {
 };
 
 // --- demos ---
-const DEMOS = [
-  { name: "warm breathe (all BR)", script: `function update(prev, curr, init){
-  var out = Math.round(120 + 115 * Math.sin(curr / 700));
+const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev, curr, init){
+  // Temporal dithering: 8-bit channels can't show sub-level motion, so a slow
+  // sine otherwise holds one level for up to ~0.2 s at each crest/trough,
+  // which reads as a visible staircase on the fade. Spread the fractional part
+  // over four beats instead: the light's time-average tracks the true value
+  // smoothly while its instantaneous level only alternates +-1 (sub-perceptual
+  // at 100 Hz). Near zero, plain rounding (a +-1 flip would be visible
+  // percentage flicker on an almost-off bulb).
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:out, warm:Math.round(out*0.75) } });
+    var cold = 120 + 115 * Math.sin(curr / 700);
+    lights.push({ id: id, channels: { red: 0, green: 0, blue: 0,
+      cold: dither(cold, beat, id % 4),
+      warm: dither(cold * 0.75, beat, (id + 2) % 4) } });
   }
   return { lights: lights };
 }` },
   { name: "rainbow sweep (all RGB)", script: `function update(prev, curr, init){
+  // Dither the same way as warm breathe: slow moving 8-bit channels otherwise
+  // hold one level for long stretches at each peak/trough. Per-light phase
+  // offsets break up any room-wide lock-step.
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
   var p = (curr % 4000) / 4000;
-  function c(o){ return Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+o)))); }
+  var beat = Math.floor(curr / 10);
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    lights.push({ id: id, channels: { red:c(0), green:c(0.33), blue:c(0.66), cold:0, warm:0 } });
+    var ch = dither(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0))), beat, id % 4);
+    var cg = dither(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.33))), beat, (id+1) % 4);
+    var cb = dither(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.66))), beat, (id+2) % 4);
+    lights.push({ id: id, channels: { red: ch, green: cg, blue: cb, cold: 0, warm: 0 } });
   }
   return { lights: lights };
 }` },
   { name: "par pulse (all 8)", script: `function update(prev, curr, init){
-  var b = Math.round(255 * (0.5 + 0.5*Math.sin(curr/300)));
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
   var lights = [];
   for (var id = 57; id <= 64; id++) {
-    lights.push({ id: id, channels: { brightness: b } });
+    lights.push({ id: id, channels: { brightness: dither(255 * (0.5 + 0.5*Math.sin(curr/300)), beat, id % 4) } });
   }
   return { lights: lights };
 }` },
   { name: "candle flicker (all)", script: `function update(prev, curr, init){
-  var c = Math.min(255, Math.round(210 + 40*Math.sin(curr/13) + 30*Math.sin(curr/57)));
+  // Same dithering; candle flicker still alternates +-1 around its mean, which
+  // is exactly the perceptual band a flame plays in.
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
+  var c = 210 + 40*Math.sin(curr/13) + 30*Math.sin(curr/57);
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    lights.push({ id: id, channels: { red:Math.round(c*0.9), green:Math.round(c*0.6), blue:Math.round(c*0.2), cold:c, warm:255 } });
+    lights.push({ id: id, channels: { red: dither(c*0.9, beat, id % 4), green: dither(c*0.6, beat, (id+1)%4),
+      blue: dither(c*0.2, beat, (id+2)%4), cold: dither(c, beat, (id+3)%4), warm: 255 } });
   }
   return { lights: lights };
 }` },
@@ -548,15 +681,253 @@ const DEMOS = [
   return { lights: lights };
 }` },
   { name: "full-grid wave (all 64)", script: `function update(prev, curr, init){
-  var lights = [];
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
   var pos = (curr % 8000) / 8000;
+  var lights = [];
   for (var id = 1; id <= 64; id++) {
     var phase = (id / 64) - pos + 1; if (phase < 0) phase += 1;
-    var on = Math.round(230 * Math.pow(Math.sin(phase * Math.PI), 6));
+    var on = 230 * Math.pow(Math.sin(phase * Math.PI), 6);
     if (id <= 56) {
-      lights.push({ id: id, channels: { red: Math.min(255,on+20), green:0, blue:0, cold:on, warm:Math.round(on*0.5) } });
+      lights.push({ id: id, channels: { red: dither(Math.min(255, on+20), beat, id % 4),
+        green: 0, blue: 0, cold: dither(on, beat, (id+1) % 4), warm: dither(on*0.5, beat, (id+2) % 4) } });
     } else {
-      lights.push({ id: id, channels: { brightness: on } });
+      lights.push({ id: id, channels: { brightness: dither(on, beat, id % 4) } });
+    }
+  }
+  return { lights: lights };
+}` },
+  { name: "heartbeat (lub-dub)", script: `function update(prev, curr, init){
+  // Lub-dub heartbeat: two soft surges per 1.2 s beat, warm light room-wide.
+  // The first thump is the "lub", the second (quieter) is the "dub".
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
+  var p = (curr % 1200) / 1200;
+  var lub = Math.exp(-Math.pow(p / 0.07, 2));
+  var dub = Math.exp(-Math.pow((p - 0.35) / 0.05, 2));
+  var v = 60 + 195 * (lub + 0.8 * dub);
+  if (v > 255) v = 255;
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    lights.push({ id: id, channels: { red: 0, green: 0, blue: 0, cold: 0, warm: dither(v, beat, id % 4) } });
+  }
+  return { lights: lights };
+}` },
+  { name: "lightning storm", script: `function update(prev, curr, init){
+  // Random lightning: one strike per 4 s window at a pseudo-random offset,
+  // a white-cold flash with crackle and a brief afterglow, then a dim warm
+  // hum while waiting for the next strike. Deterministic per window.
+  function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
+  var win = Math.floor(curr / 4000);
+  var st = hash(win) * 4000;            // strike time within the window
+  var since = curr % 4000;
+  var flash = 0;
+  if (since >= st && since < st + 300) {
+    // crackle: fast amplitude wobble decays over the 300 ms
+    var fl = 0.5 + 0.5 * Math.sin(since / 23);
+    var dec = 1 - (since - st) / 300;
+    flash = Math.round((180 + 75 * fl) * dec);
+  } else if (since >= st + 300 && since < st + 380) {
+    flash = 30;                          // afterglow
+  }
+  var ambient = 14 + 6 * Math.sin(curr / 700);
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    var ch = flash
+      ? { red: flash, green: flash, blue: flash, cold: flash, warm: Math.round(flash * 0.8) }
+      : { red: 0, green: 0, blue: 0, cold: 0, warm: Math.round(ambient) };
+    lights.push({ id: id, channels: ch });
+  }
+  return { lights: lights };
+}` },
+  { name: "pendulum bounce (trail)", script: `function update(prev, curr, init){
+  // A bright ball swings along the line of bulbs leaving a glowing trail
+  // behind it. Trail is time-derived so it works even as a single shader.
+  var p = (Math.sin(curr / 850) + 1) / 2;
+  var head = 1 + Math.round(p * 55);     // bulb 1..56
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    var d = Math.abs(id - head);
+    var trail = Math.round(120 * Math.exp(-(d * d) / 5));
+    var cold = d === 0 ? 255 : trail;
+    var warm = d === 0 ? 255 : Math.round(trail * 0.4);
+    lights.push({ id: id, channels: { red: Math.round(cold * 0.25), green: d === 0 ? 255 : Math.round(trail * 0.2),
+      blue: 0, cold: cold, warm: warm } });
+  }
+  return { lights: lights };
+}` },
+  { name: "aurora (drifting curtains)", script: `function update(prev, curr, init){
+  // Northern-lights curtains: three drifting interference waves per channel
+  // (slow red, medium green, fast blue) wrapped in a slow room-wide shimmer,
+  // plus a cool mixture on the cold channel. Fully dithered.
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
+  var t = curr / 1000;
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    var x = id / 56;
+    function wave(spd, phase0) {
+      return 0.5 + 0.5 * Math.sin(t * spd + x * 6.28 + phase0 + 0.7 * Math.sin(t * 0.4 + x * 9));
+    }
+    var r = 90 * wave(0.9, 0);
+    var g = 200 * wave(0.6, 2.1);
+    var b = 255 * wave(1.4, 4.2);
+    var v = Math.min(255, r + g * 0.18 + b * 0.12);
+    lights.push({ id: id, channels: { red: dither(r, beat, id % 4), green: dither(g, beat, (id + 1) % 4),
+      blue: dither(b, beat, (id + 2) % 4), cold: dither(v, beat, (id + 3) % 4), warm: 0 } });
+  }
+  return { lights: lights };
+}` },
+  { name: "matrix rain (green)", script: `function update(prev, curr, init){
+  // Digital rain: two falling brightness bands sweep the line of bulbs on
+  // black, each column randomly offset so it reads as independent drops.
+  function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var beat = Math.floor(curr / 10);
+  var t = curr / 1000;
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    function drop(speed, off) {
+      var ph = t * speed + hash(id * 7 + off) * 6.28;
+      var s = Math.sin(ph);
+      return Math.pow(Math.max(0, s), 6) * 90 + (s > 0.96 ? (s - 0.96) / 0.04 * 165 : 0);
+    }
+    var g = Math.min(255, drop(0.9, 0) + drop(0.55, 3));
+    lights.push({ id: id, channels: { red: 0, green: dither(g, beat, id % 4), blue: 0, cold: 0, warm: 0 } });
+  }
+  return { lights: lights };
+}` },
+  { name: "disco (random hue pops)", script: `function update(prev, curr, init){
+  // Disco: a new pseudo-random colour every 900 ms, cross-faded smoothly from
+  // the previous one, with a per-light sparkle and a cold-white pop on each
+  // change. Fully time-derived so it works as a single shader.
+  function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  function color(step) {
+    var h = hash(step);
+    return [
+      200 * (0.5 + 0.5 * Math.sin(6.28 * h)),
+      200 * (0.5 + 0.5 * Math.sin(6.28 * h + 2.1)),
+      200 * (0.5 + 0.5 * Math.sin(6.28 * h + 4.2))
+    ];
+  }
+  var step = Math.floor(curr / 900);
+  var since = curr % 900;
+  var m = since / 900; m = m * m * (3 - 2 * m);   // smoothstep cross-fade
+  var prevc = color(step - 1), newc = color(step);
+  var pop = since < 90 ? Math.round(255 * (1 - since / 90)) : 0;
+  var beat = Math.floor(curr / 10);
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    var jit = 1 + Math.floor(hash(id * 13 + step) * 26);   // 1..26 sparkle
+    var r = prevc[0] * (1 - m) + newc[0] * m + jit / 2 - 6;
+    var g = prevc[1] * (1 - m) + newc[1] * m + jit / 2 - 6;
+    var b = prevc[2] * (1 - m) + newc[2] * m + jit / 2 - 6;
+    lights.push({ id: id, channels: { red: dither(Math.min(255, r), beat, id % 4),
+      green: dither(Math.min(255, g), beat, (id + 1) % 4), blue: dither(Math.min(255, b), beat, (id + 2) % 4),
+      cold: pop, warm: 0 } });
+  }
+  return { lights: lights };
+}` },
+  { name: "blink one light (2 Hz, warm)", script: `function update(prev, curr, init){
+  // Blinks bulb 1 on warm at 2 Hz (500 ms period, 250 ms on / 250 ms off).
+  // Edit the constants to target another bulb or rate.
+  var BLINK_ID = 1;
+  var HZ = 2;
+  var on = Math.floor(curr * 2 * HZ / 1000) % 2 === 0;
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    if (id === BLINK_ID) {
+      lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm: on?255:0 } });
+    } else {
+      lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm:0 } });
+    }
+  }
+  return { lights: lights };
+}` },
+  { name: "fader with fast low ramp", script: `function update(prev, curr, init){
+  // Ramp warm 0..255 over 4 s, but the first ~25 levels are blasted through in
+  // ~70 ms by construction (additive levels 0..24 are near-invisible on an
+  // 8-bit warm emitter), so the eye never waits on the worst staircase the
+  // 8-bit output has. Ramp: 0..25 in the first 5% of the cycle, then 25..255
+  // over the remaining 95%.
+  function dither(v, beat, phase) {
+    if (v < 12) return Math.round(v);
+    var whole = Math.floor(v);
+    var frac = v - whole;
+    var q = Math.floor(frac * 4 + 0.5);
+    if (q >= 4) return whole + 1;
+    return whole + ((beat + phase) % 4 < q ? 1 : 0);
+  }
+  var p = (curr % 4000) / 4000;
+  var beat = Math.floor(curr / 10);
+  var v;
+  if (p < 0.05) {
+    v = (p / 0.05) * 25;
+  } else {
+    v = 25 + (p - 0.05) / 0.95 * 230;
+  }
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm: dither(v, beat, id % 4) } });
+  }
+  return { lights: lights };
+}` },
+  { name: "wandering flicker (random bulb)", script: `function update(prev, curr, init){
+  // One bulb flickers randomly for a couple of seconds, then a different bulb
+  // takes over. Deterministic per process: Math.random is seeded from
+  // initial_time every spawn, and the schedule derives from wall-clock so
+  // every update() agrees on the current bulb and phase.
+  function pick(target) {
+    return ((Math.random() * 997) + target * 31) % 1;
+  }
+  var phase = Math.floor(curr / 2600);          // 2.6 s per bulb
+  var target = 1 + Math.floor(pick(phase) * 56); // 1..56
+  var sub = curr % 2600;
+  var flicker = Math.sin(sub / 47) * 30 * Math.sin(sub / 11) * Math.sin(sub / 5.3);
+  var base = 180;
+  var v = Math.min(255, Math.max(0, base + flicker));
+  var lights = [];
+  for (var id = 1; id <= 56; id++) {
+    if (id === target) {
+      lights.push({ id: id, channels: { red:0, green:0, blue:0, cold: Math.min(255, Math.round(v)), warm: Math.min(255, Math.round(v*0.6)) } });
+    } else {
+      lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm:0 } });
     }
   }
   return { lights: lights };
@@ -584,9 +955,9 @@ const DEMOS = [
     if (!d) return;
     delete $("newScript").dataset.id;
     $("newShader").textContent = "Create shader";
-    $("newScript").value = d.script;
+    setScript(d.script);
     setErr("demoErr", "");
-    document.getElementById("newScript").scrollIntoView();
+    (editor ? editor.getWrapperElement() : $("newScript")).scrollIntoView();
   };
   $("sendDemo").onclick = function () {
     const d = DEMOS[$("demo").value];

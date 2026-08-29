@@ -22,6 +22,10 @@ Type=simple
 # base's USB serial device the broadcast driver opens).
 User=arclamp
 Group=dialout
+# dialout is the primary group (serial radio); arclamp is the registry
+# group so root:arclamp 0660 service_tokens.json is readable/writable by the
+# API mint path (systemd does not initgroups when Group= is set).
+SupplementaryGroups=arclamp
 
 # The binary resolves audit.log (and other runtime paths) relative to its working
 # directory, so run it in a dedicated run dir under the install root.

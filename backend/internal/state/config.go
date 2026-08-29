@@ -15,14 +15,20 @@ import (
 type Config struct {
 	// IDWidth is the on-the-wire light id width in bytes (1 or 2).
 	IDWidth int
-	// Lights is the ordered list of physical lights.
+	// LightTypes is the ordered list of named channel layouts. Lights
+	// reference them by name; each light's Channels are duplicated from its
+	// type at load.
+	LightTypes []LightTypeConfig
+	// Lights is the ordered list of physical lights, each with its Channels
+	// resolved from its Type.
 	Lights []LightConfig
 }
 
 func (c *Config) UnmarshalJSON(b []byte) error {
 	type dec struct {
-		IDWidth int               `json:"id_width"`
-		Lights  []json.RawMessage `json:"lights"`
+		IDWidth    int               `json:"id_width"`
+		LightTypes []json.RawMessage `json:"light_types"`
+		Lights     []json.RawMessage `json:"lights"`
 	}
 	var r dec
 	if err := json.Unmarshal(b, &r); err != nil {
@@ -35,6 +41,24 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 	if c.IDWidth != 1 && c.IDWidth != 2 {
 		return fmt.Errorf("id_width must be 1 or 2, got %d", c.IDWidth)
 	}
+	types := make(map[string]ChannelMap, len(r.LightTypes))
+	for _, raw := range r.LightTypes {
+		var lt LightTypeConfig
+		if err := json.Unmarshal(raw, &lt); err != nil {
+			return err
+		}
+		if lt.Name == "" {
+			return fmt.Errorf("light type missing name")
+		}
+		if _, dup := types[lt.Name]; dup {
+			return fmt.Errorf("duplicate light type %q", lt.Name)
+		}
+		if len(lt.Channels.Names) == 0 {
+			return fmt.Errorf("light type %q has no channels", lt.Name)
+		}
+		types[lt.Name] = lt.Channels
+		c.LightTypes = append(c.LightTypes, lt)
+	}
 	seen := map[int]bool{}
 	for _, raw := range r.Lights {
 		var lc LightConfig
@@ -45,19 +69,43 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("duplicate light id %d", lc.ID)
 		}
 		seen[lc.ID] = true
-		if len(lc.Channels.Names) == 0 {
-			return fmt.Errorf("light %d has no channels", lc.ID)
+		ch, ok := types[lc.Type]
+		if !ok {
+			return fmt.Errorf("light %d: unknown type %q", lc.ID, lc.Type)
+		}
+		if lc.Tags == nil {
+			lc.Tags = []string{}
+		}
+		// Duplicate the type's channel layout into the light so each light
+		// owns an independent copy (one definition, many lights).
+		lc.Channels = ChannelMap{
+			Names: append([]string(nil), ch.Names...),
+			Depth: make(map[string]int, len(ch.Depth)),
+		}
+		for name, depth := range ch.Depth {
+			lc.Channels.Depth[name] = depth
 		}
 		c.Lights = append(c.Lights, lc)
 	}
 	return nil
 }
 
-// LightConfig describes one physical light.
-type LightConfig struct {
-	ID       int        `json:"id"`
-	Type     string     `json:"type"`
+// LightTypeConfig defines one named channel layout, referenced by the Type of
+// the lights that use it.
+type LightTypeConfig struct {
+	Name     string     `json:"name"`
 	Channels ChannelMap `json:"channels"`
+}
+
+// LightConfig describes one physical light. Channels are not stored in the
+// file; they are resolved from the light's Type in LightTypes at load.
+type LightConfig struct {
+	ID     int      `json:"id"`
+	Type   string   `json:"type"`
+	Tags   []string `json:"tags"`
+	Coords string   `json:"coords"`
+	// Channels holds the type's channel map, resolved at load.
+	Channels ChannelMap `json:"-"`
 }
 
 // ChannelMap is an ordered name -> bit-depth map. The JSON key order *is* the

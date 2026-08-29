@@ -17,10 +17,12 @@ import (
 	"arclamp/internal/state"
 )
 
-const testConfigJSON = `{"id_width":1,"lights":[
-  {"id":1,"type":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-  {"id":33,"type":"par30","channels":{"brightness":8}}
-]}`
+const testConfigJSON = `{"id_width":1,"light_types":[
+  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
+  {"name":"par30","channels":{"brightness":8}}],
+ "lights":[
+  {"id":1,"type":"br30"},
+  {"id":33,"type":"par30"}]}`
 
 const testPrelude = `
 var console = {

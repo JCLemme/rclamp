@@ -214,6 +214,8 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 	type lightOut struct {
 		ID       int          `json:"id"`
 		Type     string       `json:"type"`
+		Tags     []string     `json:"tags"`
+		Coords   string       `json:"coords"`
 		Channels []channelOut `json:"channels"`
 	}
 	out := make([]lightOut, 0, len(cfg.Lights))
@@ -222,7 +224,7 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 		for _, name := range lc.Channels.Names {
 			ch = append(ch, channelOut{Name: name, Depth: lc.Channels.Depth[name]})
 		}
-		out = append(out, lightOut{ID: lc.ID, Type: lc.Type, Channels: ch})
+		out = append(out, lightOut{ID: lc.ID, Type: lc.Type, Tags: lc.Tags, Coords: lc.Coords, Channels: ch})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id_width": cfg.IDWidth, "lights": out})
 }

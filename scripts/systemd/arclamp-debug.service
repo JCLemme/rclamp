@@ -1,0 +1,33 @@
+# arclamp-debug.service -- static server for the arclamp debug console
+# (backend/tools/debug.html, served with the no-cache Python server so the
+# page is never stale on back/forward navigation).
+#
+# Installed on the Pi alongside arclamp.service. Serves /opt/arclamp/debug on
+# 0.0.0.0:8081. The page inside carries the correct API server URL (:8080) and
+# the demo token from scripts/convert-tokens.sh.
+
+[Unit]
+Description=Arclamp debug console static server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+User=arclamp
+Group=dialout
+
+ExecStart=/usr/bin/python3 /opt/arclamp/debug/serve.py 8081 /opt/arclamp/debug
+
+Restart=on-failure
+RestartSec=3
+
+# --- hardening ------------------------------------------------------------------
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

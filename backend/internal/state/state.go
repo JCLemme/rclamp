@@ -17,6 +17,10 @@ type Layout struct {
 	Lights  map[int]ChannelSet
 	// IDOrder is the config's light id order (used for blank-state building).
 	IDOrder []int
+	// Tags and Coords are per-light static metadata from lights.json,
+	// exposed read-only to shaders via ToJSObject; they never ride the wire.
+	Tags   map[int][]string
+	Coords map[int]string
 }
 
 // ChannelSet is the ordered channels of one light.
@@ -40,6 +44,8 @@ func LayoutFromConfig(c *Config) *Layout {
 	l := &Layout{
 		IDWidth: c.IDWidth,
 		Lights:  make(map[int]ChannelSet, len(c.Lights)),
+		Tags:    make(map[int][]string, len(c.Lights)),
+		Coords:  make(map[int]string, len(c.Lights)),
 	}
 	for _, lc := range c.Lights {
 		cs := ChannelSet{Names: lc.Channels.Names, Order: make(map[string]int, len(lc.Channels.Names))}
@@ -48,6 +54,8 @@ func LayoutFromConfig(c *Config) *Layout {
 		}
 		l.Lights[lc.ID] = cs
 		l.IDOrder = append(l.IDOrder, lc.ID)
+		l.Tags[lc.ID] = lc.Tags
+		l.Coords[lc.ID] = lc.Coords
 	}
 	return l
 }
@@ -195,7 +203,8 @@ func Merge(s *State, base *State, layout *Layout) {
 }
 
 // ToJSObject builds the name-keyed object graph a shader sees (§7.4):
-// { initial_time, lights: [ { id, channels: { name: value } } ] }.
+// { initial_time, lights: [ { id, channels: { name: value }, tags, coords } ] }.
+// tags/coords are the light's static metadata from the layout, read-only.
 func (s *State) ToJSObject(layout *Layout) map[string]any {
 	lights := make([]map[string]any, 0, len(s.Lights))
 	for _, ls := range s.Lights {
@@ -203,7 +212,12 @@ func (s *State) ToJSObject(layout *Layout) map[string]any {
 		for name, v := range ls.Channels {
 			ch[name] = int(v)
 		}
-		lights = append(lights, map[string]any{"id": ls.ID, "channels": ch})
+		lights = append(lights, map[string]any{
+			"id":       ls.ID,
+			"channels": ch,
+			"tags":     layout.Tags[ls.ID],
+			"coords":   layout.Coords[ls.ID],
+		})
 	}
 	return map[string]any{
 		"initial_time": s.InitialTime,
@@ -211,7 +225,6 @@ func (s *State) ToJSObject(layout *Layout) map[string]any {
 	}
 }
 
-// Pack encodes a State into the §7.3 wire payload given a layout.
 // Pack encodes a State into the §7.3 wire payload given a layout. Unknown
 // light ids (absent from the layout) are dropped, and the header's
 // light_count is built from what is actually serialized — so a shader
@@ -263,7 +276,7 @@ func Unpack(buf []byte, layout *Layout) (*State, error) {
 		return nil, fmt.Errorf("format_rev %d != magic %d", rev, FormatRev)
 	}
 	off := 12
-	for i := 0; i < n; i++ {
+	for range n {
 		var id int
 		switch layout.IDWidth {
 		case 1:
@@ -288,7 +301,7 @@ func Unpack(buf []byte, layout *Layout) (*State, error) {
 		off++
 		cs, ok := layout.Lights[id]
 		if !ok {
-			for b := 0; b < 8; b++ {
+			for b := range 8 {
 				if mask&(1<<b) != 0 {
 					off++
 				}
@@ -296,14 +309,13 @@ func Unpack(buf []byte, layout *Layout) (*State, error) {
 			continue
 		}
 		ls := LightState{ID: id, Channels: make(map[string]uint8, len(cs.Names))}
-		for b := 0; b < 8; b++ {
+		for b := range 8 {
 			if mask&(1<<b) == 0 {
 				continue
 			}
 			if off >= len(buf) {
 				return nil, fmt.Errorf("truncated channel value for light %d", id)
 			}
-
 			if b < len(cs.Names) {
 				ls.Channels[cs.Names[b]] = buf[off]
 			}
