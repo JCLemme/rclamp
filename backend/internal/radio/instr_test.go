@@ -9,7 +9,7 @@ import (
 // payload offsets [36..75]: arrival-gap stats, tx-done-gap stats, in-flight
 // wait. Backward compatible: a <76-byte payload leaves them zero.
 func TestParseStatusInstrumentation(t *testing.T) {
-	p := make([]byte, 80)
+	p := make([]byte, 160)
 	p[0] = 11                                     // channel
 	p[1] = 0x0B                                   // rate 6M
 	binary.LittleEndian.PutUint16(p[2:], 3)       // qdepth
