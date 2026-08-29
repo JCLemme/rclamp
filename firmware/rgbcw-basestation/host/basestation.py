@@ -35,7 +35,7 @@ except ImportError:
 # ---- protocol constants (mirror main/protocol_cmd.h) ----
 CMD_PING, CMD_SET_CHANNEL, CMD_SET_RATE, CMD_SET_BW = 0x01, 0x02, 0x03, 0x04
 CMD_SET_TXPOWER, CMD_SEND, CMD_SET_KEEPALIVE, CMD_GET_STATUS, CMD_STOP = 0x05, 0x06, 0x07, 0x08, 0x09
-EVT_PONG, EVT_ACK, EVT_ERR, EVT_STATUS, EVT_LOG = 0x81, 0x82, 0x83, 0x84, 0x85
+EVT_PONG, EVT_ACK, EVT_ERR, EVT_STATUS, EVT_LOG, EVT_SCAN = 0x81, 0x82, 0x83, 0x84, 0x85, 0x86
 ERR_NAMES = {1: "bad_crc", 2: "unknown_cmd", 3: "bad_arg", 4: "too_long", 5: "queue_full", 6: "radio"}
 
 # rate name -> wifi_phy_rate_t code (from esp_wifi_types_generic.h)

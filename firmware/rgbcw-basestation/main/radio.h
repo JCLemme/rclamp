@@ -3,6 +3,7 @@
 #ifndef BASE_RADIO_H
 #define BASE_RADIO_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
@@ -13,6 +14,7 @@
 void radio_init(uint8_t channel, uint8_t rate_code);
 
 esp_err_t radio_set_channel(uint8_t channel);       // 1..14
+bool radio_channel_settable(uint8_t channel);      // probe: set + restore; true if in country range
 esp_err_t radio_set_rate(uint8_t rate_code);        // wifi_phy_rate_t
 esp_err_t radio_set_bandwidth(uint8_t bw);          // 1 = HT20, 2 = HT40
 esp_err_t radio_set_txpower(uint8_t quarter_dbm);   // 8..84

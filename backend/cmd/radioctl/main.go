@@ -56,6 +56,7 @@ func run(args []string) int {
 		"ping": true, "set-channel": true, "set-rate": true, "set-bandwidth": true,
 		"set-txpower": true, "stop": true, "identify": true, "keepalive": true,
 		"status": true, "light": true, "precise": true, "dfu": true,
+		"scan":       true,
 		"legacy-dfu": true, "reboot": true, "config": true, "send": true,
 	}
 	if !known[cmd] {
@@ -233,6 +234,21 @@ func runCmd(d *radio.Device, cmd string, args []string) int {
 		}
 		return report(d.Send(pkt, uint16(*repeat)))
 
+	case "scan":
+		start := cs.Uint("start", 1, "first channel (clamped 1..14)")
+		end := cs.Uint("end", 11, "last channel (clamped 1..14)")
+		dwell := cs.Uint("dwell", 200, "dwell per channel ms (100..5000)")
+		cs.Parse(args)
+		res, err := d.Scan(uint8(*start), uint8(*end), uint16(*dwell))
+		if err != nil {
+			return fail(err)
+		}
+		// Effective dwell after firmware-side clamping — the airtime column's
+		// denominator. Mirrors the device's own clamp.
+		effDwell := uint32(radio.ClampScanDwell(uint16(*dwell)))
+		printScanTable(res, effDwell)
+		return 0
+
 	case "send":
 		payload := cs.String("payload", "", "raw hex IE payload")
 		repeat := cs.Uint("repeat", 1, "repeat count")
@@ -328,6 +344,75 @@ func parseHex(s string) ([]byte, error) {
 	return out, nil
 }
 
+// Channel-clearness thresholds, decided host-side (§3.1 of the channel-scan
+// RFC): the firmware reports raw tallies only; "clear" is an operator display
+// concern, so the heuristics live here, not in firmware.
+const (
+	scanStrongAPRSSI    = -70 // a competing AP at/above this dBm marks a channel busy
+	scanQuietFramesPS   = 10  // frames/sec below this counts as quiet
+	scanQuietAirtimePct = 0.5 // airtime below this % of the dwell counts as quiet
+)
+
+// scanVerdict labels one channel from its survey line.
+func scanVerdict(s radio.ChannelScan, dwellMs uint32) string {
+	if !s.Settable {
+		return "unsettable"
+	}
+	if s.APCount > 0 && s.RSSIMax >= scanStrongAPRSSI {
+		return "BUSY (strong AP)"
+	}
+	seconds := float64(dwellMs) / 1000.0
+	framesPS := float64(s.Frames) / seconds
+	airtimePct := 100.0 * float64(s.AirtimeUS) / (float64(dwellMs) * 1000.0)
+	if framesPS < scanQuietFramesPS && airtimePct < scanQuietAirtimePct {
+		return "CLEAR"
+	}
+	return "BUSY"
+}
+
+// printScanTable renders the survey as an aligned table plus a one-line
+// recommendation: the quietest CLEAR channel in range, or none.
+func printScanTable(res []radio.ChannelScan, dwellMs uint32) {
+	fmt.Printf("%3s  %-9s  %8s  %8s  %7s  %8s  %8s  %3s  %s\n",
+		"ch", "settable", "frames", "bytes", "airtime%", "rssi_avg", "rssi_max", "aps", "verdict")
+	best := -1
+	var bestAirtime float64
+	for _, s := range res {
+		airtimePct := 0.0
+		if s.Settable {
+			airtimePct = 100.0 * float64(s.AirtimeUS) / (float64(dwellMs) * 1000.0)
+		}
+		verdict := scanVerdict(s, dwellMs)
+		set := "no"
+		if s.Settable {
+			set = "yes"
+		}
+		avg, max := "-", "-"
+		aps := "-"
+		frames, bytes := "-", "-"
+		at := "-"
+		if s.Settable {
+			frames = fmt.Sprintf("%d", s.Frames)
+			bytes = fmt.Sprintf("%d", s.Bytes)
+			at = fmt.Sprintf("%.2f", airtimePct)
+			avg = fmt.Sprintf("%d", s.RSSIAvg)
+			max = fmt.Sprintf("%d", s.RSSIMax)
+			aps = fmt.Sprintf("%d", s.APCount)
+		}
+		fmt.Printf("%3d  %-9s  %8s  %8s  %7s  %8s  %8s  %3s  %s\n",
+			s.Channel, set, frames, bytes, at, avg, max, aps, verdict)
+		if verdict == "CLEAR" && (best == -1 || airtimePct < bestAirtime) {
+			best = int(s.Channel)
+			bestAirtime = airtimePct
+		}
+	}
+	if best != -1 {
+		fmt.Printf("recommend: channel %d (quietest clear channel in range)\n", best)
+	} else {
+		fmt.Println("recommend: no clear channel in range")
+	}
+}
+
 func report(err error) int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "radioctl:", err)
@@ -358,6 +443,7 @@ commands:
   identify      --name
   keepalive     --ms --payload <hex>
   status
+  scan          --start [--end] [--dwell ms] (survey channels; default 1..11)
   light         --id --r --g --b --ww --cw (uint8)
   precise       --id --r --g --b --ww --cw (float32)
   dfu           --id [--repeat]

@@ -55,6 +55,15 @@ esp_err_t radio_tx(const uint8_t *frame, size_t len) {
 uint8_t radio_channel(void) { return s_channel; }
 uint8_t radio_rate(void) { return s_rate; }
 
+bool radio_channel_settable(uint8_t channel) {
+    uint8_t prev = s_channel;
+    esp_err_t e = radio_set_channel(channel);
+    if (e == ESP_OK && prev != 0) {
+        radio_set_channel(prev);          // restore the serving channel after probing
+    }
+    return e == ESP_OK;
+}
+
 void radio_register_txdone(esp_wifi_80211_tx_done_cb_t cb) {
     esp_wifi_register_80211_tx_cb(cb);
 }

@@ -20,6 +20,7 @@
 #include "txpump.h"
 #include "hostlink_io.h"
 #include "settings.h"
+#include "esp_wifi.h"
 
 #define MSG_MAX   (1u + MAX_IE_PAYLOAD + 8u)   // type + payload + crc + slack
 #define ACC_MAX   (MSG_MAX + MSG_MAX / 254u + 4u)
@@ -47,6 +48,125 @@ static void emit(uint8_t type, const uint8_t *payload, size_t plen) {
 static void ack(uint8_t cmd) { emit(EVT_ACK, &cmd, 1); }
 static void nak(uint8_t code, uint8_t cmd) { uint8_t p[2] = {code, cmd}; emit(EVT_ERR, p, 2); }
 static void ack_or_nak(esp_err_t e, uint8_t cmd) { if (e == ESP_OK) ack(cmd); else nak(ERR_RADIO, cmd); }
+
+// ---- channel scan (CMD_SCAN / EVT_SCAN) ----
+// Synchronous survey in the hostlink task: hop the radio through the requested
+// range, sniff each channel for dwell_ms, emit one EVT_SCAN per channel, then
+// return to the serving channel and ACK. The light path (txpump + wifi TX)
+// keeps running; bulbs on the serving channel miss updates only while the
+// radio is elsewhere. Promiscuous RX with the sniff callback is armed on the
+// first scan and left on (harmless; the callback drops out immediately when no
+// scan is active).
+#define SCAN_CH_MIN       1u
+#define SCAN_CH_MAX       14u
+#define SCAN_DWELL_MIN_MS 100u
+#define SCAN_DWELL_MAX_MS 5000u
+#define SCAN_AP_CAP       32u
+
+typedef struct {
+    uint32_t frames, bytes, airtime_us;
+    int64_t  rssi_sum;
+    uint32_t rssi_n;
+    int16_t  rssi_max;
+    uint8_t  ap_count;
+    uint8_t  ap_bssid[SCAN_AP_CAP][6];
+} scan_stat_t;
+
+static scan_stat_t s_scan;
+static volatile bool s_scan_active;
+static bool s_promisc_armed;
+
+// ESP32-S3: rate (5-bit) is the non-HT index; sig_mode 0 = 11bg, 1+ = HT.
+// Mirrors measure.c's airtime accounting so scan totals match the SURVEY line.
+static uint32_t scan_rate_bps(const wifi_pkt_rx_ctrl_t *r) {
+    static const uint32_t legacy[12] = {1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54}; // Mbps
+    if (!r->sig_mode) {
+        uint32_t i = r->rate;
+        return (i < 12 && legacy[i]) ? legacy[i] * 1000000u : 6000000u;
+    }
+    return 65000000u; // HT, rough
+}
+
+static void scan_sniff_cb(void *buf, wifi_promiscuous_pkt_type_t type) {
+    if (!s_scan_active || !buf) return;
+    if (type != WIFI_PKT_MGMT && type != WIFI_PKT_DATA) return;
+    const wifi_promiscuous_pkt_t *p = (const wifi_promiscuous_pkt_t *)buf;
+    const wifi_pkt_rx_ctrl_t *rc = &p->rx_ctrl;
+    const uint8_t *f = p->payload;
+    uint32_t len = rc->sig_len; // includes FCS; parsing only needs the header
+    if (len < 24) return;
+
+    s_scan.frames++;
+    s_scan.bytes += len;
+    s_scan.airtime_us += (uint32_t)((uint64_t)len * 8u * 1000000u / scan_rate_bps(rc));
+    s_scan.rssi_sum += rc->rssi;
+    s_scan.rssi_n++;
+    if (rc->rssi > s_scan.rssi_max) s_scan.rssi_max = (int16_t)rc->rssi;
+
+    // AP census (count only): beacon (subtype 8) / probe response (subtype 5)
+    if (type != WIFI_PKT_MGMT) return;
+    uint8_t sub = f[0] >> 4;
+    if (sub != 8 && sub != 5) return;
+    const uint8_t *bssid = f + 16; // addr3
+    for (uint32_t i = 0; i < s_scan.ap_count; i++) {
+        if (memcmp(s_scan.ap_bssid[i], bssid, 6) == 0) return;
+    }
+    if (s_scan.ap_count < SCAN_AP_CAP) {
+        memcpy(s_scan.ap_bssid[s_scan.ap_count], bssid, 6);
+        s_scan.ap_count++;
+    }
+}
+
+static void scan_arm_promiscuous(void) {
+    if (s_promisc_armed) return;
+    wifi_promiscuous_filter_t filter = {
+        .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT | WIFI_PROMIS_FILTER_MASK_DATA};
+    esp_wifi_set_promiscuous_filter(&filter);
+    esp_wifi_set_promiscuous_rx_cb(scan_sniff_cb);
+    esp_wifi_set_promiscuous(true);
+    s_promisc_armed = true;
+}
+
+static void scan_reset(void) {
+    memset(&s_scan, 0, sizeof s_scan);
+    s_scan.rssi_max = -128;
+}
+
+static void emit_scan(uint8_t ch, bool settable) {
+    uint8_t r[19];
+    r[0] = ch;
+    r[1] = settable ? 1u : 0u;
+    memcpy(&r[2], &s_scan.frames, 4);
+    memcpy(&r[6], &s_scan.bytes, 4);
+    memcpy(&r[10], &s_scan.airtime_us, 4);
+    int16_t avg = 0, max = 0;
+    if (s_scan.rssi_n) {
+        avg = (int16_t)(s_scan.rssi_sum / (int64_t)s_scan.rssi_n);
+        max = s_scan.rssi_max;
+    }
+    memcpy(&r[14], &avg, 2);
+    memcpy(&r[16], &max, 2);
+    r[18] = s_scan.ap_count;
+    emit(EVT_SCAN, r, sizeof r);
+}
+
+static void scan_run(uint8_t start, uint8_t end, uint16_t dwell_ms) {
+    uint8_t orig = radio_channel();
+    for (uint8_t ch = start; ; ch++) {
+        scan_reset();
+        bool settable = radio_channel_settable(ch);
+        if (settable) {
+            radio_set_channel(ch);        // stay on the channel for the dwell
+            s_scan_active = true;
+            vTaskDelay(pdMS_TO_TICKS(dwell_ms));
+            s_scan_active = false;
+        }
+        emit_scan(ch, settable);
+        if (ch == end) break;
+    }
+    if (orig != 0) radio_set_channel(orig);   // back on the serving channel
+    ack(CMD_SCAN);
+}
 
 // ---- command dispatch ----
 static void dispatch(uint8_t type, const uint8_t *p, size_t plen) {
@@ -163,6 +283,21 @@ static void dispatch(uint8_t type, const uint8_t *p, size_t plen) {
     case CMD_STOP:
         ack_or_nak(txpump_stop() ? ESP_OK : ESP_FAIL, type);
         break;
+    case CMD_SCAN: {
+        if (plen < 4) { nak(ERR_BAD_ARG, type); break; }
+        uint8_t start = p[0], end = p[1];
+        uint16_t dwell = le16(p + 2);
+        if (start < SCAN_CH_MIN) start = SCAN_CH_MIN;
+        if (start > SCAN_CH_MAX) start = SCAN_CH_MAX;
+        if (end < SCAN_CH_MIN) end = SCAN_CH_MIN;
+        if (end > SCAN_CH_MAX) end = SCAN_CH_MAX;
+        if (start > end) { nak(ERR_BAD_ARG, type); break; }
+        if (dwell < SCAN_DWELL_MIN_MS) dwell = SCAN_DWELL_MIN_MS;
+        if (dwell > SCAN_DWELL_MAX_MS) dwell = SCAN_DWELL_MAX_MS;
+        scan_arm_promiscuous();
+        scan_run(start, end, dwell);      // synchronous: EVT_SCAN x N then EVT_ACK
+        break;
+    }
     default:
         nak(ERR_UNKNOWN_CMD, type);
         break;

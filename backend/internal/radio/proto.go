@@ -18,12 +18,14 @@ const (
 	cmdGetStatus    = 0x08
 	cmdStop         = 0x09
 	cmdSetIdentity  = 0x0A
+	cmdScan         = 0x0B
 
 	evtPong   = 0x81
 	evtAck    = 0x82
 	evtErr    = 0x83
 	evtStatus = 0x84
 	evtLog    = 0x85
+	evtScan   = 0x86
 )
 
 // Rate is a wifi_phy_rate_t code. For high frame rates use the high-ceiling OFDM
@@ -216,5 +218,52 @@ func parseStatus(p []byte) Status {
 			s.RecentPauses = r
 		}
 	}
+	return s
+}
+
+// ChannelScan is one EVT_SCAN survey line: per-channel sniffer tallies from a
+// CMD_SCAN run. Wire layout (19 bytes, LE except the u8s):
+//
+//	[ch u8][settable u8][frames u32][bytes u32][airtime_us u32]
+//	[rssi_avg i16][rssi_max i16][ap_count u8]
+//
+// RSSIAvg/RSSIMax are 0 when the channel saw no frames. APCount is the number
+// of distinct BSSIDs beaconing on the channel (capped at 32 by firmware).
+type ChannelScan struct {
+	Channel   uint8
+	Settable  bool
+	Frames    uint32
+	Bytes     uint32
+	AirtimeUS uint32
+	RSSIAvg   int16
+	RSSIMax   int16
+	APCount   uint8
+}
+
+func parseScan(p []byte) ChannelScan {
+	var s ChannelScan
+	if len(p) < 1 {
+		return s
+	}
+	s.Channel = p[0]
+	if len(p) < 2 {
+		return s
+	}
+	s.Settable = p[1] != 0
+	if len(p) < 14 {
+		return s
+	}
+	s.Frames = binary.LittleEndian.Uint32(p[2:])
+	s.Bytes = binary.LittleEndian.Uint32(p[6:])
+	s.AirtimeUS = binary.LittleEndian.Uint32(p[10:])
+	if len(p) < 18 {
+		return s
+	}
+	s.RSSIAvg = int16(binary.LittleEndian.Uint16(p[14:]))
+	s.RSSIMax = int16(binary.LittleEndian.Uint16(p[16:]))
+	if len(p) < 19 {
+		return s
+	}
+	s.APCount = p[18]
 	return s
 }

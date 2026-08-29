@@ -20,6 +20,7 @@
 #define CMD_GET_STATUS    0x08u   // (no payload)
 #define CMD_STOP          0x09u   // clear keepalive + drain queue (go idle)
 #define CMD_SET_IDENTITY  0x0Au   // ASCII name (<= 31 bytes); persisted to NVS
+#define CMD_SCAN          0x0Bu   // u8 chan_start, u8 chan_end, u16 dwell_ms (LE); reply = EVT_SCAN x N + EVT_ACK
 
 // Channel / rate / tx power set via the commands above are persisted to NVS and
 // reloaded on boot, so a base comes back on its configured radio settings and
@@ -31,6 +32,7 @@
 #define EVT_ERR           0x83u   // u8 error code, u8 echoed cmd type
 #define EVT_STATUS        0x84u   // see hostlink.c (channel, rate, qdepth, counters)
 #define EVT_LOG           0x85u   // ascii text (diagnostics)
+#define EVT_SCAN          0x86u   // u8 ch, u8 settable, u32 frames, u32 bytes, u32 airtime_us, i16 rssi_avg/max, u8 ap_count (LE)
 
 // ---- error codes (EVT_ERR) ----
 #define ERR_BAD_CRC       0x01u
