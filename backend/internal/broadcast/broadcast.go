@@ -7,10 +7,12 @@
 //     and read by each broadcaster's worker. A caller that outruns a radio never
 //     builds a backlog — stale frames are superseded, so latency can't drift.
 //
-//  2. Shallow-queue regulation. The base back-pressures over USB rather than
-//     dropping, so each worker measures the base's real drain rate and paces to
-//     keep its tx queue near-empty (qd ≈ TargetQD). Overload then coalesces to
-//     the freshest frame in the mailbox instead of piling up stale in the base.
+//  2. Fixed-cadence metronome. Each worker emits its per-wake burst at evenly
+//     spaced on-air slots anchored to the wake, so packet phase tracks the
+//     scene pump instead of drifting into bunches or gaps. Status sampling
+//     runs off the send path, so the USB control round trip never stalls the
+//     stream. Overload coalesces to the freshest frame in the mailbox instead
+//     of piling up stale in the base.
 //
 // Each Station binds to a base station by its memorized identity and
 // reconnects on its own (see broadcaster.go).
@@ -131,9 +133,10 @@ func (o *Broadcaster) Start(ctx context.Context) {
 	ctx, o.cancel = context.WithCancel(ctx)
 	for _, b := range o.bcs {
 		b := b
-		o.wg.Add(2)
+		o.wg.Add(3)
 		go func() { defer o.wg.Done(); b.connManager(ctx, o.DiscoverGlobs) }()
 		go func() { defer o.wg.Done(); b.worker(ctx, o) }()
+		go func() { defer o.wg.Done(); b.statPoller(ctx) }()
 	}
 }
 

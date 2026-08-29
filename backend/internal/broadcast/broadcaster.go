@@ -3,7 +3,6 @@ package broadcast
 import (
 	"context"
 	"errors"
-	"math"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -18,33 +17,24 @@ var (
 	ErrUnknownStation = errors.New("unknown broadcaster")
 )
 
-// PacingConfig tunes the shallow-queue regulator. Zero values take defaults.
+// PacingConfig tunes the fixed-cadence metronome. Zero values take defaults.
 type PacingConfig struct {
-	TargetQD     int           // keep the base's tx queue this shallow (default 1)
-	PPSMin       float64       // floor for the pacing rate (default 60)
-	PPSMax       float64       // ceiling for the pacing rate (default 1200)
-	HoldRefresh  time.Duration // when idle, re-broadcast this often (default 300ms)
-	ControlEvery time.Duration // how often to sample qd/drain and re-pace (default 50ms)
+	PPS         float64       // fixed on-air packet rate, evenly spaced within a wake (default 500)
+	HoldRefresh time.Duration // when idle, re-broadcast the latest state this often (default 300ms)
 }
 
 func (p PacingConfig) withDefaults() PacingConfig {
-	if p.TargetQD == 0 {
-		p.TargetQD = 1
-	}
-	if p.PPSMin == 0 {
-		p.PPSMin = 60
-	}
-	if p.PPSMax == 0 {
-		p.PPSMax = 1200
+	if p.PPS == 0 {
+		p.PPS = 500
 	}
 	if p.HoldRefresh == 0 {
 		p.HoldRefresh = 300 * time.Millisecond
 	}
-	if p.ControlEvery == 0 {
-		p.ControlEvery = 50 * time.Millisecond
-	}
 	return p
 }
+
+// statPollEvery is how often statPoller samples base status (off the send path).
+const statPollEvery = 50 * time.Millisecond
 
 // BulbBinding maps a logical light to its on-air bulb id.
 type BulbBinding struct {
@@ -59,7 +49,7 @@ type Stats struct {
 	Port      string
 	Channel   uint8
 	Rate      radio.Rate
-	PPS       float64
+	PPS       float64 // configured target send rate (packets/sec)
 	Drain     float64 // measured on-air packets/sec
 	QDepth    uint16
 	TxTotal   uint32
@@ -277,15 +267,23 @@ func (b *Station) setStat(f func(*Stats)) {
 	b.stMu.Unlock()
 }
 
-// ---- pacing worker: shallow-queue regulator, reconnect-aware ----------------
+// ---- pacing worker: fixed-cadence metronome, phase-locked to the pump -------
+//
+// Each wake (a state change via SetLights, or the idle HoldRefresh) opens a
+// burst window; the window's packets go out at evenly spaced slots measured
+// from the wake. The schedule never rolls across wakes — the next wake
+// re-anchors from wall time — so packet phase tracks the scene pump and can
+// neither drift into bunches nor hit a rolling catch-up reset. Overload
+// coalesces in the mailbox (latest-wins), not in the base's tx queue.
+//
+// Status sampling lives in statPoller (a separate goroutine) so the USB
+// request/response round trip never stalls the send stream.
 func (b *Station) worker(ctx context.Context, o *Broadcaster) {
 	pc := b.Pacing
-	pps := 300.0
-	var prevTx uint32
-	var haveBaseline bool
-	prevTime := time.Now()
-	nextControl := time.Now().Add(pc.ControlEvery)
-	nextSend := time.Now()
+	interval := time.Duration(float64(time.Second) / pc.PPS)
+	if interval < time.Microsecond {
+		interval = time.Microsecond // absurdly high target rate: send back-to-back
+	}
 
 	for {
 		select {
@@ -302,57 +300,73 @@ func (b *Station) worker(ctx context.Context, o *Broadcaster) {
 		}
 		entries := o.snapshot(b.currentBulbs())
 
+		burstStart := time.Now()
+		k := 0
 		for i := 0; i < len(entries); i += radio.MaxEntriesPerPacket {
 			j := min(i+radio.MaxEntriesPerPacket, len(entries))
 			if err := d.Send(radio.BuildLightUpdateV2(entries[i:j]), 1); err != nil {
 				b.triggerReconnect()
 				break
 			}
-			nextSend = nextSend.Add(time.Duration(float64(time.Second) / pps))
-			if wait := time.Until(nextSend); wait > 0 {
+			k++
+			if i+radio.MaxEntriesPerPacket >= len(entries) {
+				break // last slot of the window: let the next wake re-anchor
+			}
+			slot := burstStart.Add(time.Duration(k) * interval)
+			if wait := time.Until(slot); wait > 0 {
 				select {
 				case <-time.After(wait):
 				case <-ctx.Done():
 					return
 				}
-			} else if wait < -50*time.Millisecond {
-				nextSend = time.Now()
+			} else if wait < -interval { // this wake arrived late: re-anchor, don't bunch
+				burstStart = time.Now()
 			}
 		}
+	}
+}
 
+// statPoller samples the base's status on its own cadence so the control
+// round trip is off the send path. Drain is derived from the firmware's
+// TxTotal counter; PPS is reported as the fixed target rate.
+func (b *Station) statPoller(ctx context.Context) {
+	ticker := time.NewTicker(statPollEvery)
+	defer ticker.Stop()
+	var prevTx uint32
+	var haveBaseline bool
+	prevTime := time.Now()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		d := b.dev.Load()
+		if d == nil {
+			haveBaseline = false
+			continue
+		}
+		st, err := d.Status()
+		if err != nil {
+			b.triggerReconnect()
+			haveBaseline = false
+			continue
+		}
 		now := time.Now()
-		if now.After(nextControl) {
-			nextControl = now.Add(pc.ControlEvery)
-			st, err := d.Status()
-			if err != nil {
-				b.triggerReconnect()
-				continue
-			}
-			dt := now.Sub(prevTime).Seconds()
-			drainRate := 0.0
-			if haveBaseline && dt > 0 {
-				drainRate = float64(st.TxTotal-prevTx) / dt
-			}
-			prevTx, prevTime, haveBaseline = st.TxTotal, now, true
-
-			switch {
-			case int(st.QDepth) > pc.TargetQD+1:
-				pps = math.Max(pc.PPSMin, drainRate*0.85)
-			case int(st.QDepth) <= pc.TargetQD:
-				pps = math.Min(pc.PPSMax, math.Max(pps, drainRate)+50)
-			default:
-				if drainRate > 0 {
-					pps = math.Max(pc.PPSMin, drainRate)
-				}
-			}
-			b.setStat(func(s *Stats) {
-				s.PPS, s.Drain = pps, drainRate
-				s.Channel, s.Rate = st.Channel, radio.Rate(st.Rate)
-				s.QDepth, s.TxTotal, s.Dropped = st.QDepth, st.TxTotal, st.Dropped
-				s.TxErr, s.TxFail = st.TxErr, st.TxFail
-				s.LatAvgUS, s.LatMaxUS = st.LatAvg, st.LatMax
-			})
+		dt := now.Sub(prevTime).Seconds()
+		drainRate := 0.0
+		if haveBaseline && dt > 0 {
+			drainRate = float64(st.TxTotal-prevTx) / dt
 		}
+		prevTx, prevTime, haveBaseline = st.TxTotal, now, true
+		b.setStat(func(s *Stats) {
+			s.PPS, s.Drain = b.Pacing.PPS, drainRate
+			s.Channel, s.Rate = st.Channel, radio.Rate(st.Rate)
+			s.QDepth, s.TxTotal, s.Dropped = st.QDepth, st.TxTotal, st.Dropped
+			s.TxErr, s.TxFail = st.TxErr, st.TxFail
+			s.LatAvgUS, s.LatMaxUS = st.LatAvg, st.LatMax
+		})
 	}
 }
 
