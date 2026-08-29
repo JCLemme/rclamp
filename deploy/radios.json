@@ -3,7 +3,7 @@
     "/dev/ttyACM*"
   ],
   "default": {
-    "channel": 11,
+    "channel": 4,
     "rate": "6m",
     "bandwidth": 1,
     "tx_power": 0
