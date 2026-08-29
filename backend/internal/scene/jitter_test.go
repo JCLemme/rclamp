@@ -2,18 +2,24 @@ package scene
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"arclamp/internal/measure"
+	"arclamp/internal/state"
 )
 
 // jitter_test.go is the instrumented jitter harness: it boots one real Manager
 // with real sandbox processes, strings a chain of shaders together (roomtone ->
-// gradient -> repaint -> passthrough -> passthrough), and reports, from the
-// gated probe spine + a sink probe, why a "smooth" gradient comes out stepped:
+// sine gradient -> repaint -> passthrough -> passthrough) over 128 sample
+// lights, and reports, from the gated probe spine + a sink probe, why a
+// "smooth" gradient comes out stepped:
 //
 //   - per-node shader update round-trips (push -> STATE_RESP; what actually
 //     gates each stage),
@@ -27,13 +33,36 @@ import (
 // output and advances) so the test is a faithful measurement, not a flaky
 // threshold. Run longer with ARCLAMP_JITTER=<dur> (default 3s; "0" skips).
 
-// gradShader renders a smooth 4s 0..255 warm ramp purely from wall-clock ms, so
-// any visible stepping is the pipeline's quantization, not the shader.
-const gradShader = `
+// jitterConfig drives 128 br30 sample lights (ids 1..128). Building it in code
+// keeps the harness self-contained instead of importing the 2-light unit
+// sceneTestConfig.
+func jitterConfig() []byte {
+	var b strings.Builder
+	b.WriteString(`{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}],"lights":[`)
+	for i := 1; i <= 128; i++ {
+		if i > 1 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, `{"id":%d,"type":"br30"}`, i)
+	}
+	b.WriteString(`]}`)
+	return []byte(b.String())
+}
+
+// sineGradShader renders a 128-light gradient that is a smooth sinusoid in
+// both time (~0.25 Hz) and space (a phase walk across the light array), so any
+// visible stepping is the pipeline's quantization, not the shader.
+const sineGradShader = `
+const N = 128;
 function update(prev, current_time, initial_time) {
-  const p = (current_time % 4000) / 4000;
-  const level = Math.floor(p * 255);
-  return { lights: [{ id: 1, channels: { warm: level } }] };
+  const t = (current_time % 100000) / 1000;
+  const lights = [];
+  for (let i = 0; i < N; i++) {
+    const phase = (2 * Math.PI * i) / N;
+    const level = Math.floor(127.5 * (1 + Math.sin(2 * Math.PI * 0.25 * t + phase)));
+    lights.push({ id: i + 1, channels: { warm: level } });
+  }
+  return { lights: lights };
 }
 `
 
@@ -51,6 +80,22 @@ function update(prev, current_time, initial_time) {
   return { lights: prev.lights };
 }
 `
+
+// jitterManager builds a Manager wired to the real sandbox binary over the
+// 128-light jitterConfig (prelude empty, as in realManager).
+func jitterManager(t *testing.T) *Manager {
+	t.Helper()
+	var cfg state.Config
+	raw := jitterConfig()
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Lights) != 128 {
+		t.Fatalf("jitter config lights = %d, want 128", len(cfg.Lights))
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	return New(&cfg, raw, sandboxBin, func() string { return "" }, logger)
+}
 
 // jitterWindow returns the measurement window from ARCLAMP_JITTER ("" or "1" ->
 // default 3s; "0" -> skip sentinel 0).
@@ -70,14 +115,15 @@ func jitterWindow(t *testing.T) time.Duration {
 	return d
 }
 
-// TestJitterPipeline runs roomtone -> gradient -> repaint -> passthrough x2 and
-// reports everything the probe spine + sink probe measure.
+// TestJitterPipeline runs roomtone -> sine gradient -> repaint -> passthrough
+// x2 over 128 lights and reports everything the probe spine + sink probe
+// measure.
 func TestJitterPipeline(t *testing.T) {
 	window := jitterWindow(t)
 	if window == 0 {
 		t.Skip("jitter harness skipped (ARCLAMP_JITTER=0)")
 	}
-	m := realManager(t)
+	m := jitterManager(t)
 	m.probe = measure.NewProbe()
 	// Run first so workers spawned below inherit the cancellable context (an
 	// AddShader before Run would bind them to context.Background() and leak
@@ -86,7 +132,7 @@ func TestJitterPipeline(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx
 
 	var ids []int64
-	for _, script := range []string{gradShader, repaintShader, passthroughShader, passthroughShader} {
+	for _, script := range []string{sineGradShader, repaintShader, passthroughShader, passthroughShader} {
 		id, err := m.AddShader("js", script, 1, "jitter")
 		if err != nil {
 			t.Fatalf("AddShader: %v", err)
@@ -122,7 +168,7 @@ func TestJitterPipeline(t *testing.T) {
 	cancel()
 
 	var buf bytes.Buffer
-	fmt.Fprintf(&buf, "jitter run: 4-shader chain (gradient->repaint->pass->pass) over %s, pump=%s\n",
+	fmt.Fprintf(&buf, "jitter run: 4-shader chain (128-light sine#grad->repaint->pass->pass) over %s, pump=%s\n",
 		window.Round(time.Millisecond), pumpInterval)
 	measure.ReportNodeTable(&buf, probeNodes(m.probe))
 	fmt.Fprintln(&buf)
