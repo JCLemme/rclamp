@@ -44,7 +44,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 REMOTE_ARGS+=("$@")
-[[ -n "$BASE" ]] && REMOTE_ARGS+=(--base "$BASE")
+[[ -n "$BASE" ]] && REMOTE_ARGS=(--base "$BASE" "${REMOTE_ARGS[@]}")
 
 pi_ssh 'true' || die "cannot reach $PI_SSH_USER@$PI_HOST"
 
