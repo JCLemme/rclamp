@@ -32,6 +32,10 @@ func TestParseStatusInstrumentation(t *testing.T) {
 	binary.LittleEndian.PutUint32(p[64:], 2005)  // txd_avg
 	binary.LittleEndian.PutUint32(p[68:], 0)     // wait_last
 	binary.LittleEndian.PutUint32(p[72:], 4700)  // wait_max
+	p[76] = 3                                    // pause ring count
+	binary.LittleEndian.PutUint32(p[77:], 5200)  // pauses: 5.2ms, 60ms, 8ms
+	binary.LittleEndian.PutUint32(p[81:], 60000)
+	binary.LittleEndian.PutUint32(p[85:], 8000)
 
 	s := parseStatus(p)
 	if s.Channel != 11 || s.Rate != 0x0B || s.QDepth != 3 || s.TxTotal != 100_000 {
@@ -40,24 +44,41 @@ func TestParseStatusInstrumentation(t *testing.T) {
 	if s.LatMax != 5000 || s.LatAvg != 12 {
 		t.Fatalf("lat fields: %+v", s)
 	}
-	want := Status{
-		Channel: 11, Rate: 0x0B, QDepth: 3, TxTotal: 100_000, TxErr: 1, TxFail: 2, Dropped: 4,
-		LatLast: 10, LatMin: 5, LatMax: 5000, LatAvg: 12,
-		ArrLast: 2000, ArrMin: 25, ArrMax: 46000, ArrAvg: 1990,
-		TxDoneLast: 2100, TxDoneMin: 1800, TxDoneMax: 9000, TxDoneAvg: 2005,
-		WaitLast: 0, WaitMax: 4700,
+	// Status has a slice field; compare the scalar groups explicitly.
+	if s.Channel != 11 || s.Rate != 0x0B || s.QDepth != 3 || s.TxTotal != 100_000 ||
+		s.TxErr != 1 || s.TxFail != 2 || s.Dropped != 4 {
+		t.Fatalf("base fields: %+v", s)
 	}
-	if s != want {
-		t.Fatalf("parseStatus = %+v, want %+v", s, want)
+	if s.LatLast != 10 || s.LatMin != 5 || s.LatMax != 5000 || s.LatAvg != 12 {
+		t.Fatalf("lat fields: %+v", s)
+	}
+	if s.ArrLast != 2000 || s.ArrMin != 25 || s.ArrMax != 46000 || s.ArrAvg != 1990 {
+		t.Fatalf("arr fields: %+v", s)
+	}
+	if s.TxDoneLast != 2100 || s.TxDoneMin != 1800 || s.TxDoneMax != 9000 || s.TxDoneAvg != 2005 {
+		t.Fatalf("txdone fields: %+v", s)
+	}
+	if s.WaitLast != 0 || s.WaitMax != 4700 {
+		t.Fatalf("wait fields: %+v", s)
+	}
+	gotP := s.RecentPauses
+	if len(gotP) != 3 || gotP[0] != 5200 || gotP[1] != 60000 || gotP[2] != 8000 {
+		t.Fatalf("pauses = %v", gotP)
 	}
 
 	// 36-byte (pre-instrumentation) payload degrades gracefully.
 	short := p[:36]
 	s2 := parseStatus(short)
-	if s2.LatAvg != 12 || s2.ArrMax != 0 || s2.TxDoneMax != 0 || s2.WaitMax != 0 {
+	if s2.LatAvg != 12 || s2.ArrMax != 0 || s2.TxDoneMax != 0 || s2.WaitMax != 0 || s2.RecentPauses != nil {
 		t.Fatalf("short payload should zero instrument fields: %+v", s2)
 	}
 	if s2.TxTotal != 100_000 {
 		t.Fatalf("short payload lost base fields: %+v", s2)
+	}
+	// Partial ring: count=3 but only 1 gap present; parse what's there.
+	cut := p[:81]
+	s3 := parseStatus(cut)
+	if len(s3.RecentPauses) != 1 || s3.RecentPauses[0] != 5200 {
+		t.Fatalf("partial ring: %+v", s3.RecentPauses)
 	}
 }

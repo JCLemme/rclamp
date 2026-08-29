@@ -58,11 +58,14 @@ type RadioHealth struct {
 	LatAvgUS  uint32  `json:"lat_avg_us"`
 	LatMaxUS  uint32  `json:"lat_max_us"`
 	// instrumentation, us (zero on pre-instrumentation firmware)
-	ArrMinUS    uint32 `json:"arr_min_us"`
-	ArrMaxUS    uint32 `json:"arr_max_us"`
-	ArrAvgUS    uint32 `json:"arr_avg_us"`
-	TxDoneMaxUS uint32 `json:"txdone_max_us"`
-	WaitMaxUS   uint32 `json:"wait_max_us"`
+	ArrMinUS    uint32   `json:"arr_min_us"`
+	ArrMaxUS    uint32   `json:"arr_max_us"`
+	ArrAvgUS    uint32   `json:"arr_avg_us"`
+	TxDoneMinUS uint32   `json:"txdone_min_us"`
+	TxDoneAvgUS uint32   `json:"txdone_avg_us"`
+	TxDoneMaxUS uint32   `json:"txdone_max_us"`
+	WaitMaxUS   uint32   `json:"wait_max_us"`
+	TxPauses    []uint32 `json:"tx_pauses,omitempty"`
 }
 
 // Option configures a Server.

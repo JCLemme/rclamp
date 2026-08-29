@@ -52,8 +52,17 @@ static volatile uint32_t s_txd_last, s_txd_min = 0xFFFFFFFF, s_txd_max, s_txd_n;
 static volatile uint64_t s_txd_sum;
 static int64_t s_prev_txdone;                 // previous tx-done callback time
 
+#define TXD_PAUSE_US 5000u   // a tx-done gap >= this is a "pause" event
 // instrumentation: time spent spinning in the in-flight window gate (us).
 static volatile uint32_t s_wait_last, s_wait_max;
+
+// instrumentation: ring of the last TXD_PAUSE_RING significant tx-done pauses
+// (gaps >= TXD_PAUSE_US, i.e. a real gap in on-air cadence, not the routine
+// ~2ms inter-frame spacing). Oldest first.
+#define TXD_PAUSE_RING 16
+static uint32_t s_pause[ TXD_PAUSE_RING];
+static uint32_t s_pause_n;
+static uint32_t s_pause_idx;
 
 static void lat_record(int64_t t_submit) {
     uint32_t lat = (uint32_t)(esp_timer_get_time() - t_submit);
@@ -71,6 +80,7 @@ static void lat_reset(void) {
     s_txd_last = 0; s_txd_min = 0xFFFFFFFF; s_txd_max = 0; s_txd_sum = 0; s_txd_n = 0;
     s_prev_txdone = 0;
     s_wait_last = 0; s_wait_max = 0;
+    s_pause_n = 0; s_pause_idx = 0;
 }
 
 static void txdone_cb(const esp_80211_tx_info_t *info) {
@@ -86,6 +96,11 @@ static void txdone_cb(const esp_80211_tx_info_t *info) {
         if (g > s_txd_max) s_txd_max = g;
         s_txd_sum += g;
         s_txd_n++;
+        if (g >= TXD_PAUSE_US) {
+            s_pause[s_pause_idx] = g;
+            s_pause_idx = (s_pause_idx + 1) % TXD_PAUSE_RING;
+            if (s_pause_n < TXD_PAUSE_RING) s_pause_n++;
+        }
     }
     s_prev_txdone = now;
 }
@@ -223,4 +238,16 @@ void txpump_gaps(uint32_t *arr_last, uint32_t *arr_min, uint32_t *arr_max, uint3
     if (txd_avg)   *txd_avg   = s_txd_n ? (uint32_t)(s_txd_sum / s_txd_n) : 0;
     if (wait_last) *wait_last = s_wait_last;
     if (wait_max)  *wait_max  = s_wait_max;
+}
+
+// Copy the pause ring, oldest first. `n` receives how many are populated
+// (<= TXD_PAUSE_RING); the caller's buffer must hold TXD_PAUSE_RING u32s.
+void txpump_pauses(uint32_t *out, uint32_t *n) {
+    uint32_t cnt = s_pause_n;
+    if (n) *n = cnt;
+    uint32_t start = (s_pause_n < TXD_PAUSE_RING) ? 0
+                     : s_pause_idx; // full ring: start at oldest (next slot)
+    for (uint32_t i = 0; i < cnt && i < TXD_PAUSE_RING; i++) {
+        out[i] = s_pause[(start + i) % TXD_PAUSE_RING];
+    }
 }

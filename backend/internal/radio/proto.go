@@ -165,6 +165,9 @@ type Status struct {
 	ArrLast, ArrMin, ArrMax, ArrAvg             uint32
 	TxDoneLast, TxDoneMin, TxDoneMax, TxDoneAvg uint32
 	WaitLast, WaitMax                           uint32
+	// RecentPauses: the last few significant tx-done gaps (>= 5 ms, µs),
+	// oldest first — real gaps in on-air cadence. Nil on old firmware / none.
+	RecentPauses []uint32
 }
 
 func parseStatus(p []byte) Status {
@@ -196,6 +199,19 @@ func parseStatus(p []byte) Status {
 		s.TxDoneAvg = binary.LittleEndian.Uint32(p[64:])
 		s.WaitLast = binary.LittleEndian.Uint32(p[68:])
 		s.WaitMax = binary.LittleEndian.Uint32(p[72:])
+	}
+	if len(p) >= 77 {
+		n := int(p[76])
+		if n > 16 {
+			n = 16
+		}
+		if len(p) >= 77+4*n {
+			r := make([]uint32, 0, n)
+			for i := 0; i < n; i++ {
+				r = append(r, binary.LittleEndian.Uint32(p[77+4*i:]))
+			}
+			s.RecentPauses = r
+		}
 	}
 	return s
 }

@@ -124,12 +124,15 @@ static void dispatch(uint8_t type, const uint8_t *p, size_t plen) {
         uint32_t a_last, a_min, a_max, a_avg;
         uint32_t td_last, td_min, td_max, td_avg;
         uint32_t w_last, w_max;
+        uint32_t pauses[16], pause_n = 0;
         txpump_stats(&total, &err, &fail, &dropped, &qd);
         txpump_latency(&l_last, &l_min, &l_max, &l_avg);
         txpump_gaps(&a_last, &a_min, &a_max, &a_avg,
                     &td_last, &td_min, &td_max, &td_avg,
                     &w_last, &w_max);
-        uint8_t r[76];
+        txpump_pauses(pauses, &pause_n);
+        uint8_t r[141];
+        memset(r, 0, sizeof(r));
         r[0] = radio_channel();
         r[1] = radio_rate();
         r[2] = (uint8_t)(qd & 0xFF); r[3] = (uint8_t)(qd >> 8);
@@ -151,6 +154,9 @@ static void dispatch(uint8_t type, const uint8_t *p, size_t plen) {
         memcpy(&r[64], &td_avg, 4);
         memcpy(&r[68], &w_last, 4);   // in-flight gate wait (us)
         memcpy(&r[72], &w_max, 4);
+        r[76] = (uint8_t)pause_n;     // pause ring: count + up to 16 x u32 (us)
+        for (uint32_t i = 0; i < pause_n && i < 16; i++)
+            memcpy(&r[77 + 4 * i], &pauses[i], 4);
         emit(EVT_STATUS, r, sizeof(r));
         break;
     }

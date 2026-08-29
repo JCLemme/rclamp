@@ -162,7 +162,9 @@ func run(args []string) error {
 					QDepth: st.QDepth, TxTotal: st.TxTotal, Dropped: st.Dropped,
 					TxErr: st.TxErr, TxFail: st.TxFail, LatAvgUS: st.LatAvgUS, LatMaxUS: st.LatMaxUS,
 					ArrMinUS: st.ArrMinUS, ArrMaxUS: st.ArrMaxUS, ArrAvgUS: st.ArrAvgUS,
+					TxDoneMinUS: st.TxDoneMinUS, TxDoneAvgUS: st.TxDoneAvgUS,
 					TxDoneMaxUS: st.TxDoneMaxUS, WaitMaxUS: st.WaitMaxUS,
+					TxPauses: st.TxPauses,
 				})
 			}
 			return out
