@@ -42,4 +42,9 @@
 #define TX_RETRY_MAX        8      // retries on transient ESP_ERR_WIFI_NO_MEM
 #define TX_PUMP_CORE        1      // pin the pump off the wifi/host core (core 0)
 
+// ---- stand-alone channel-probe mode ----------------------------------------
+// 1 = diagnostic image: measure.c owns the radio + USB console (raw "BEGIN"),
+// NO hostlink/txpump/lights. Used for channel-survey runs; 0 = production.
+#define ARC_MEASURE_MODE 0
+
 #endif  // BASE_CONFIG_H

@@ -13,9 +13,23 @@
 #include "radio.h"
 #include "txpump.h"
 #include "hostlink.h"
+#include "hostlink_io.h"
 #include "settings.h"
+#include "measure.h"
 
 void app_main(void) {
+#if ARC_MEASURE_MODE
+    // Diagnostic channel-probe image: radio + measure console, nothing else.
+    esp_err_t e = nvs_flash_init();
+    if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        nvs_flash_init();
+    }
+    hostlink_io_init();                       // bring up the USB console
+    radio_init(DEFAULT_CHANNEL, DEFAULT_RATE_CODE);
+    measure_start();
+    return;
+#else
     // NVS first — identity + persisted radio settings live here.
     esp_err_t e = nvs_flash_init();
     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -32,4 +46,5 @@ void app_main(void) {
     }
     txpump_start();
     hostlink_start(s.name);
+#endif
 }

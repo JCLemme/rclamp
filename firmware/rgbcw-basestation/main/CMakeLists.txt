@@ -8,6 +8,7 @@ idf_component_register(
         "hostlink.c"
         "hostlink_io.c"
         "settings.c"
+        "measure.c"
     INCLUDE_DIRS "."
     REQUIRES esp_wifi nvs_flash esp_timer esp_event driver
 )
