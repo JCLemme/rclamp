@@ -27,6 +27,10 @@ bool txpump_stop(void);
 
 void txpump_stats(uint32_t *tx_total, uint32_t *tx_err, uint32_t *tx_fail,
                   uint32_t *dropped, uint16_t *qdepth);
+// Instrumentation: arrival-gap / tx-done-gap / in-flight-wait stats, us.
+void txpump_gaps(uint32_t *arr_last, uint32_t *arr_min, uint32_t *arr_max, uint32_t *arr_avg,
+                 uint32_t *txd_last, uint32_t *txd_min, uint32_t *txd_max, uint32_t *txd_avg,
+                 uint32_t *wait_last, uint32_t *wait_max);
 
 // Firmware-internal submit->transmit latency in microseconds (excludes host USB
 // delivery and over-air time). Accumulators reset on txpump_stop().

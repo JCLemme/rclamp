@@ -158,6 +158,13 @@ type Status struct {
 	QDepth                          uint16
 	TxTotal, TxErr, TxFail, Dropped uint32
 	LatLast, LatMin, LatMax, LatAvg uint32 // firmware-internal submit→tx latency, µs
+	// Instrumentation (payload >= 76 bytes): µs gap stats measured in the
+	// firmware pump. Arr* = inter-frame arrival gaps at the pump; TxDone* =
+	// on-air tx-done gaps; Wait* = in-flight window spin. Zero when a base
+	// runs pre-instrumentation firmware.
+	ArrLast, ArrMin, ArrMax, ArrAvg             uint32
+	TxDoneLast, TxDoneMin, TxDoneMax, TxDoneAvg uint32
+	WaitLast, WaitMax                           uint32
 }
 
 func parseStatus(p []byte) Status {
@@ -177,6 +184,18 @@ func parseStatus(p []byte) Status {
 		s.LatMin = binary.LittleEndian.Uint32(p[24:])
 		s.LatMax = binary.LittleEndian.Uint32(p[28:])
 		s.LatAvg = binary.LittleEndian.Uint32(p[32:])
+	}
+	if len(p) >= 76 {
+		s.ArrLast = binary.LittleEndian.Uint32(p[36:])
+		s.ArrMin = binary.LittleEndian.Uint32(p[40:])
+		s.ArrMax = binary.LittleEndian.Uint32(p[44:])
+		s.ArrAvg = binary.LittleEndian.Uint32(p[48:])
+		s.TxDoneLast = binary.LittleEndian.Uint32(p[52:])
+		s.TxDoneMin = binary.LittleEndian.Uint32(p[56:])
+		s.TxDoneMax = binary.LittleEndian.Uint32(p[60:])
+		s.TxDoneAvg = binary.LittleEndian.Uint32(p[64:])
+		s.WaitLast = binary.LittleEndian.Uint32(p[68:])
+		s.WaitMax = binary.LittleEndian.Uint32(p[72:])
 	}
 	return s
 }

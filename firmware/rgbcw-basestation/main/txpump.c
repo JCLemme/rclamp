@@ -39,6 +39,22 @@ static volatile uint32_t s_dropped;    // submits rejected because the queue was
 static volatile uint32_t s_lat_last, s_lat_min = 0xFFFFFFFF, s_lat_max, s_lat_n;
 static volatile uint64_t s_lat_sum;
 
+// instrumentation: inter-frame arrival gap at the pump (delta of successive
+// submit timestamps, us). Reveals whether the USB path delivers frames evenly
+// or in clumps.
+static volatile uint32_t s_arr_last, s_arr_min = 0xFFFFFFFF, s_arr_max, s_arr_n;
+static volatile uint64_t s_arr_sum;
+static int64_t s_prev_submit;                 // previous JOB_FRAME submit time
+
+// instrumentation: inter-tx-done gap (us) — the on-air cadence as seen by the
+// wifi driver's completion callbacks.
+static volatile uint32_t s_txd_last, s_txd_min = 0xFFFFFFFF, s_txd_max, s_txd_n;
+static volatile uint64_t s_txd_sum;
+static int64_t s_prev_txdone;                 // previous tx-done callback time
+
+// instrumentation: time spent spinning in the in-flight window gate (us).
+static volatile uint32_t s_wait_last, s_wait_max;
+
 static void lat_record(int64_t t_submit) {
     uint32_t lat = (uint32_t)(esp_timer_get_time() - t_submit);
     s_lat_last = lat;
@@ -50,11 +66,28 @@ static void lat_record(int64_t t_submit) {
 
 static void lat_reset(void) {
     s_lat_last = 0; s_lat_min = 0xFFFFFFFF; s_lat_max = 0; s_lat_sum = 0; s_lat_n = 0;
+    s_arr_last = 0; s_arr_min = 0xFFFFFFFF; s_arr_max = 0; s_arr_sum = 0; s_arr_n = 0;
+    s_prev_submit = 0;
+    s_txd_last = 0; s_txd_min = 0xFFFFFFFF; s_txd_max = 0; s_txd_sum = 0; s_txd_n = 0;
+    s_prev_txdone = 0;
+    s_wait_last = 0; s_wait_max = 0;
 }
 
 static void txdone_cb(const esp_80211_tx_info_t *info) {
     s_txdone_total++;
     if (info && info->tx_status != WIFI_SEND_SUCCESS) s_txfail_total++;
+    int64_t now = esp_timer_get_time();
+    if (s_prev_txdone) {
+        int64_t gap = now - s_prev_txdone;
+        if (gap < 0) gap = 0;
+        uint32_t g = (uint32_t)gap;
+        s_txd_last = g;
+        if (g < s_txd_min) s_txd_min = g;
+        if (g > s_txd_max) s_txd_max = g;
+        s_txd_sum += g;
+        s_txd_n++;
+    }
+    s_prev_txdone = now;
 }
 
 // Send one frame once, keeping <= TX_INFLIGHT_WINDOW frames in flight and
@@ -66,6 +99,9 @@ static void send_one(const uint8_t *frame, uint16_t len, uint32_t sent_idx, uint
         if (esp_timer_get_time() - w0 > TX_STALL_GUARD_US) break;
         esp_rom_delay_us(20);
     }
+    uint32_t waited = (uint32_t)(esp_timer_get_time() - w0);
+    s_wait_last = waited;
+    if (waited > s_wait_max) s_wait_max = waited;
     esp_err_t e = ESP_FAIL;
     for (int t = 0; t < TX_RETRY_MAX; t++) {
         e = radio_tx(frame, len);
@@ -94,6 +130,17 @@ static void pump_task(void *arg) {
                 continue;
             }
             // JOB_FRAME: latency from submit to dequeue/about-to-send
+            if (s_prev_submit) {
+                int64_t gap = job.t_submit - s_prev_submit;
+                if (gap < 0) gap = 0;
+                uint32_t g = (uint32_t)gap;
+                s_arr_last = g;
+                if (g < s_arr_min) s_arr_min = g;
+                if (g > s_arr_max) s_arr_max = g;
+                s_arr_sum += g;
+                s_arr_n++;
+            }
+            s_prev_submit = job.t_submit;
             lat_record(job.t_submit);
             burst = 0;
             txdone0 = s_txdone_total;
@@ -161,4 +208,19 @@ void txpump_stats(uint32_t *tx_total, uint32_t *tx_err, uint32_t *tx_fail,
     if (tx_fail)  *tx_fail = s_txfail_total;
     if (dropped)  *dropped = s_dropped;
     if (qdepth)   *qdepth = (uint16_t)uxQueueMessagesWaiting(s_queue);
+}
+
+void txpump_gaps(uint32_t *arr_last, uint32_t *arr_min, uint32_t *arr_max, uint32_t *arr_avg,
+                 uint32_t *txd_last, uint32_t *txd_min, uint32_t *txd_max, uint32_t *txd_avg,
+                 uint32_t *wait_last, uint32_t *wait_max) {
+    if (arr_last)  *arr_last  = s_arr_last;
+    if (arr_min)   *arr_min   = s_arr_n ? s_arr_min : 0;
+    if (arr_max)   *arr_max   = s_arr_max;
+    if (arr_avg)   *arr_avg   = s_arr_n ? (uint32_t)(s_arr_sum / s_arr_n) : 0;
+    if (txd_last)  *txd_last  = s_txd_last;
+    if (txd_min)   *txd_min   = s_txd_n ? s_txd_min : 0;
+    if (txd_max)   *txd_max   = s_txd_max;
+    if (txd_avg)   *txd_avg   = s_txd_n ? (uint32_t)(s_txd_sum / s_txd_n) : 0;
+    if (wait_last) *wait_last = s_wait_last;
+    if (wait_max)  *wait_max  = s_wait_max;
 }

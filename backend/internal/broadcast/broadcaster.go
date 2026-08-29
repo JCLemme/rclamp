@@ -58,6 +58,11 @@ type Stats struct {
 	TxFail    uint32
 	LatAvgUS  uint32
 	LatMaxUS  uint32
+
+	// Instrumentation (µs) from the base's status payload.
+	ArrMinUS, ArrMaxUS, ArrAvgUS uint32 // pump arrival-gap min/max/avg
+	TxDoneMaxUS                  uint32 // on-air tx-done max gap
+	WaitMaxUS                    uint32 // in-flight gate max wait
 }
 
 // Station is one logical radio: it binds to a base station by its memorized
@@ -366,6 +371,8 @@ func (b *Station) statPoller(ctx context.Context) {
 			s.QDepth, s.TxTotal, s.Dropped = st.QDepth, st.TxTotal, st.Dropped
 			s.TxErr, s.TxFail = st.TxErr, st.TxFail
 			s.LatAvgUS, s.LatMaxUS = st.LatAvg, st.LatMax
+			s.ArrMinUS, s.ArrMaxUS, s.ArrAvgUS = st.ArrMin, st.ArrMax, st.ArrAvg
+			s.TxDoneMaxUS, s.WaitMaxUS = st.TxDoneMax, st.WaitMax
 		})
 	}
 }

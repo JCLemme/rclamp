@@ -161,6 +161,8 @@ func run(args []string) error {
 					Channel: st.Channel, Rate: uint8(st.Rate), PPS: st.PPS, Drain: st.Drain,
 					QDepth: st.QDepth, TxTotal: st.TxTotal, Dropped: st.Dropped,
 					TxErr: st.TxErr, TxFail: st.TxFail, LatAvgUS: st.LatAvgUS, LatMaxUS: st.LatMaxUS,
+					ArrMinUS: st.ArrMinUS, ArrMaxUS: st.ArrMaxUS, ArrAvgUS: st.ArrAvgUS,
+					TxDoneMaxUS: st.TxDoneMaxUS, WaitMaxUS: st.WaitMaxUS,
 				})
 			}
 			return out

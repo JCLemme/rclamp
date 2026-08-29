@@ -121,9 +121,15 @@ static void dispatch(uint8_t type, const uint8_t *p, size_t plen) {
     case CMD_GET_STATUS: {
         uint32_t total, err, fail, dropped; uint16_t qd;
         uint32_t l_last, l_min, l_max, l_avg;
+        uint32_t a_last, a_min, a_max, a_avg;
+        uint32_t td_last, td_min, td_max, td_avg;
+        uint32_t w_last, w_max;
         txpump_stats(&total, &err, &fail, &dropped, &qd);
         txpump_latency(&l_last, &l_min, &l_max, &l_avg);
-        uint8_t r[36];
+        txpump_gaps(&a_last, &a_min, &a_max, &a_avg,
+                    &td_last, &td_min, &td_max, &td_avg,
+                    &w_last, &w_max);
+        uint8_t r[76];
         r[0] = radio_channel();
         r[1] = radio_rate();
         r[2] = (uint8_t)(qd & 0xFF); r[3] = (uint8_t)(qd >> 8);
@@ -135,6 +141,16 @@ static void dispatch(uint8_t type, const uint8_t *p, size_t plen) {
         memcpy(&r[24], &l_min, 4);
         memcpy(&r[28], &l_max, 4);
         memcpy(&r[32], &l_avg, 4);
+        memcpy(&r[36], &a_last, 4);   // arrival-gap stats (us)
+        memcpy(&r[40], &a_min, 4);
+        memcpy(&r[44], &a_max, 4);
+        memcpy(&r[48], &a_avg, 4);
+        memcpy(&r[52], &td_last, 4);  // tx-done gap stats (us)
+        memcpy(&r[56], &td_min, 4);
+        memcpy(&r[60], &td_max, 4);
+        memcpy(&r[64], &td_avg, 4);
+        memcpy(&r[68], &w_last, 4);   // in-flight gate wait (us)
+        memcpy(&r[72], &w_max, 4);
         emit(EVT_STATUS, r, sizeof(r));
         break;
     }

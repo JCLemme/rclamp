@@ -57,6 +57,12 @@ type RadioHealth struct {
 	TxFail    uint32  `json:"tx_fail"`
 	LatAvgUS  uint32  `json:"lat_avg_us"`
 	LatMaxUS  uint32  `json:"lat_max_us"`
+	// instrumentation, us (zero on pre-instrumentation firmware)
+	ArrMinUS    uint32 `json:"arr_min_us"`
+	ArrMaxUS    uint32 `json:"arr_max_us"`
+	ArrAvgUS    uint32 `json:"arr_avg_us"`
+	TxDoneMaxUS uint32 `json:"txdone_max_us"`
+	WaitMaxUS   uint32 `json:"wait_max_us"`
 }
 
 // Option configures a Server.
