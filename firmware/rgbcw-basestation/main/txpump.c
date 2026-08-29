@@ -1,0 +1,164 @@
+// txpump.c — the windowed, tx-done-gated pump (validated in rf-tx-probe).
+
+#include "txpump.h"
+
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+#include "esp_timer.h"
+#include "esp_rom_sys.h"
+
+#include "config.h"
+#include "wire.h"
+#include "radio.h"
+
+typedef enum { JOB_FRAME = 0, JOB_KEEPALIVE } job_kind_t;
+
+typedef struct {
+    uint8_t  kind;
+    uint16_t repeat;
+    uint16_t interval_ms;
+    uint16_t len;
+    int64_t  t_submit;                  // esp_timer_get_time() at submit (latency probe)
+    uint8_t  frame[MAX_BEACON_LEN];
+} tx_job_t;
+
+static QueueHandle_t s_queue;
+
+// tx-done counters (written in wifi-task context by the callback).
+static volatile uint32_t s_txdone_total;
+static volatile uint32_t s_txfail_total;
+
+// stats
+static volatile uint32_t s_tx_total;   // frames handed to esp_wifi_80211_tx OK
+static volatile uint32_t s_tx_err;     // sends that never went (retries exhausted)
+static volatile uint32_t s_dropped;    // submits rejected because the queue was full
+
+// latency: submit -> frame handed to the driver (us). Firmware-internal only;
+// excludes host USB delivery and over-air time.
+static volatile uint32_t s_lat_last, s_lat_min = 0xFFFFFFFF, s_lat_max, s_lat_n;
+static volatile uint64_t s_lat_sum;
+
+static void lat_record(int64_t t_submit) {
+    uint32_t lat = (uint32_t)(esp_timer_get_time() - t_submit);
+    s_lat_last = lat;
+    if (lat < s_lat_min) s_lat_min = lat;
+    if (lat > s_lat_max) s_lat_max = lat;
+    s_lat_sum += lat;
+    s_lat_n++;
+}
+
+static void lat_reset(void) {
+    s_lat_last = 0; s_lat_min = 0xFFFFFFFF; s_lat_max = 0; s_lat_sum = 0; s_lat_n = 0;
+}
+
+static void txdone_cb(const esp_80211_tx_info_t *info) {
+    s_txdone_total++;
+    if (info && info->tx_status != WIFI_SEND_SUCCESS) s_txfail_total++;
+}
+
+// Send one frame once, keeping <= TX_INFLIGHT_WINDOW frames in flight and
+// retrying transient NO_MEM instead of dropping. `sent_idx` is the running count
+// of frames handed out this burst (for the in-flight gate).
+static void send_one(const uint8_t *frame, uint16_t len, uint32_t sent_idx, uint32_t txdone0) {
+    int64_t w0 = esp_timer_get_time();
+    while ((uint32_t)(sent_idx - (s_txdone_total - txdone0)) >= TX_INFLIGHT_WINDOW) {
+        if (esp_timer_get_time() - w0 > TX_STALL_GUARD_US) break;
+        esp_rom_delay_us(20);
+    }
+    esp_err_t e = ESP_FAIL;
+    for (int t = 0; t < TX_RETRY_MAX; t++) {
+        e = radio_tx(frame, len);
+        if (e == ESP_OK) break;
+        esp_rom_delay_us(100);
+    }
+    if (e == ESP_OK) s_tx_total++; else s_tx_err++;
+}
+
+static void pump_task(void *arg) {
+    (void)arg;
+    static tx_job_t job;
+    static uint8_t ka_frame[MAX_BEACON_LEN];
+    uint16_t ka_len = 0, ka_interval = 0;
+    int64_t ka_last = 0;
+    uint32_t burst = 0;                       // frames sent since last quiescent point
+    uint32_t txdone0 = 0;
+
+    for (;;) {
+        if (xQueueReceive(s_queue, &job, pdMS_TO_TICKS(20)) == pdTRUE) {
+            if (job.kind == JOB_KEEPALIVE) {
+                ka_interval = job.interval_ms;
+                ka_len = job.len;
+                if (ka_len) __builtin_memcpy(ka_frame, job.frame, ka_len);
+                ka_last = esp_timer_get_time();
+                continue;
+            }
+            // JOB_FRAME: latency from submit to dequeue/about-to-send
+            lat_record(job.t_submit);
+            burst = 0;
+            txdone0 = s_txdone_total;
+            for (uint16_t r = 0; r < job.repeat; r++) {
+                send_one(job.frame, job.len, burst, txdone0);
+                burst++;
+            }
+            ka_last = esp_timer_get_time();   // real traffic counts as keepalive
+            continue;
+        }
+
+        // idle: emit keepalive if due
+        if (ka_interval && ka_len) {
+            int64_t now = esp_timer_get_time();
+            if (now - ka_last >= (int64_t)ka_interval * 1000) {
+                txdone0 = s_txdone_total;
+                send_one(ka_frame, ka_len, 0, txdone0);
+                ka_last = now;
+            }
+        }
+    }
+}
+
+void txpump_start(void) {
+    s_queue = xQueueCreate(TX_QUEUE_DEPTH, sizeof(tx_job_t));
+    configASSERT(s_queue != NULL);
+    radio_register_txdone(txdone_cb);
+    xTaskCreatePinnedToCore(pump_task, "txpump", 4096, NULL, 12, NULL, TX_PUMP_CORE);
+}
+
+bool txpump_submit(const uint8_t *frame, size_t len, uint16_t repeat) {
+    if (len == 0 || len > MAX_BEACON_LEN) return false;
+    tx_job_t job = {.kind = JOB_FRAME, .repeat = repeat ? repeat : 1, .len = (uint16_t)len,
+                    .t_submit = esp_timer_get_time()};
+    __builtin_memcpy(job.frame, frame, len);
+    if (xQueueSend(s_queue, &job, 0) != pdTRUE) { s_dropped++; return false; }
+    return true;
+}
+
+bool txpump_set_keepalive(const uint8_t *frame, size_t len, uint16_t interval_ms) {
+    if (len > MAX_BEACON_LEN) return false;
+    tx_job_t job = {.kind = JOB_KEEPALIVE, .interval_ms = interval_ms, .len = (uint16_t)len};
+    if (len) __builtin_memcpy(job.frame, frame, len);
+    return xQueueSend(s_queue, &job, pdMS_TO_TICKS(10)) == pdTRUE;
+}
+
+bool txpump_stop(void) {
+    xQueueReset(s_queue);
+    lat_reset();
+    tx_job_t job = {.kind = JOB_KEEPALIVE, .interval_ms = 0, .len = 0};
+    return xQueueSend(s_queue, &job, pdMS_TO_TICKS(10)) == pdTRUE;
+}
+
+void txpump_latency(uint32_t *last, uint32_t *min, uint32_t *max, uint32_t *avg) {
+    if (last) *last = s_lat_last;
+    if (min)  *min = s_lat_n ? s_lat_min : 0;
+    if (max)  *max = s_lat_max;
+    if (avg)  *avg = s_lat_n ? (uint32_t)(s_lat_sum / s_lat_n) : 0;
+}
+
+void txpump_stats(uint32_t *tx_total, uint32_t *tx_err, uint32_t *tx_fail,
+                  uint32_t *dropped, uint16_t *qdepth) {
+    if (tx_total) *tx_total = s_tx_total;
+    if (tx_err)   *tx_err = s_tx_err;
+    if (tx_fail)  *tx_fail = s_txfail_total;
+    if (dropped)  *dropped = s_dropped;
+    if (qdepth)   *qdepth = (uint16_t)uxQueueMessagesWaiting(s_queue);
+}

@@ -1,0 +1,14 @@
+CONFIG_IDF_TARGET="esp32s3"
+
+# 16 MB flash (N16R8 modules).
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+
+# Full speed for tight TX pacing.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+# We own UART0 (the wired USB-UART bridge) for the host link with the raw driver,
+# so no console/logging should touch it — keeps the framed byte stream clean.
+CONFIG_ESP_CONSOLE_NONE=y
+
+# WiFi config lives in RAM; no saved STA creds to interfere with raw TX.
+CONFIG_ESP_WIFI_NVS_ENABLED=n
