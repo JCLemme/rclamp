@@ -572,87 +572,44 @@ $("newShader").onclick = function () {
 
 // --- demos ---
 const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev, curr, init){
-  // Temporal dithering: 8-bit channels can't show sub-level motion, so a slow
-  // sine otherwise holds one level for up to ~0.2 s at each crest/trough,
-  // which reads as a visible staircase on the fade. Spread the fractional part
-  // over four beats instead: the light's time-average tracks the true value
-  // smoothly while its instantaneous level only alternates +-1 (sub-perceptual
-  // at 100 Hz). Near zero, plain rounding (a +-1 flip would be visible
-  // percentage flicker on an almost-off bulb).
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
+  // Pure sine fade, no dithering: the slow cold/warm gradient is emitted
+  // straight from the sine, rounded to the nearest 8-bit level.
   var lights = [];
   for (var id = 1; id <= 56; id++) {
     var cold = 120 + 115 * Math.sin(curr / 700);
     lights.push({ id: id, channels: { red: 0, green: 0, blue: 0,
-      cold: dither(cold, beat, id % 4),
-      warm: dither(cold * 0.75, beat, (id + 2) % 4) } });
+      cold: Math.round(cold),
+      warm: Math.round(cold * 0.75) } });
   }
   return { lights: lights };
 }` },
   { name: "rainbow sweep (all RGB)", script: `function update(prev, curr, init){
-  // Dither the same way as warm breathe: slow moving 8-bit channels otherwise
-  // hold one level for long stretches at each peak/trough. Per-light phase
-  // offsets break up any room-wide lock-step.
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
+  // Pure sine RGB sweep, no dithering: each channel is the raw sine value
+  // rounded to the nearest 8-bit level.
   var p = (curr % 4000) / 4000;
-  var beat = Math.floor(curr / 10);
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    var ch = dither(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0))), beat, id % 4);
-    var cg = dither(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.33))), beat, (id+1) % 4);
-    var cb = dither(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.66))), beat, (id+2) % 4);
+    var ch = Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0))));
+    var cg = Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.33))));
+    var cb = Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.66))));
     lights.push({ id: id, channels: { red: ch, green: cg, blue: cb, cold: 0, warm: 0 } });
   }
   return { lights: lights };
 }` },
   { name: "par pulse (all 8)", script: `function update(prev, curr, init){
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
+  // Pure sine par pulse, no dithering: raw sine value rounded to 8-bit.
   var lights = [];
   for (var id = 57; id <= 64; id++) {
-    lights.push({ id: id, channels: { brightness: dither(255 * (0.5 + 0.5*Math.sin(curr/300)), beat, id % 4) } });
+    lights.push({ id: id, channels: { brightness: Math.round(255 * (0.5 + 0.5*Math.sin(curr/300))) } });
   }
   return { lights: lights };
 }` },
   { name: "candle flicker (all)", script: `function update(prev, curr, init){
-  // Same dithering; candle flicker still alternates +-1 around its mean, which
-  // is exactly the perceptual band a flame plays in.
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
   var c = 210 + 40*Math.sin(curr/13) + 30*Math.sin(curr/57);
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    lights.push({ id: id, channels: { red: dither(c*0.9, beat, id % 4), green: dither(c*0.6, beat, (id+1)%4),
-      blue: dither(c*0.2, beat, (id+2)%4), cold: dither(c, beat, (id+3)%4), warm: 255 } });
+    lights.push({ id: id, channels: { red: Math.round(c*0.9), green: Math.round(c*0.6),
+      blue: Math.round(c*0.2), cold: Math.round(c), warm: 255 } });
   }
   return { lights: lights };
 }` },
@@ -681,25 +638,17 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   return { lights: lights };
 }` },
   { name: "full-grid wave (all 64)", script: `function update(prev, curr, init){
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
+  // Pure sine full-grid wave, no dithering: raw sine/trail value per channel.
   var pos = (curr % 8000) / 8000;
   var lights = [];
   for (var id = 1; id <= 64; id++) {
     var phase = (id / 64) - pos + 1; if (phase < 0) phase += 1;
     var on = 230 * Math.pow(Math.sin(phase * Math.PI), 6);
     if (id <= 56) {
-      lights.push({ id: id, channels: { red: dither(Math.min(255, on+20), beat, id % 4),
-        green: 0, blue: 0, cold: dither(on, beat, (id+1) % 4), warm: dither(on*0.5, beat, (id+2) % 4) } });
+      lights.push({ id: id, channels: { red: Math.round(Math.min(255, on+20)),
+        green: 0, blue: 0, cold: Math.round(on), warm: Math.round(on*0.5) } });
     } else {
-      lights.push({ id: id, channels: { brightness: dither(on, beat, id % 4) } });
+      lights.push({ id: id, channels: { brightness: Math.round(on) } });
     }
   }
   return { lights: lights };
@@ -707,15 +656,6 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   { name: "heartbeat (lub-dub)", script: `function update(prev, curr, init){
   // Lub-dub heartbeat: two soft surges per 1.2 s beat, warm light room-wide.
   // The first thump is the "lub", the second (quieter) is the "dub".
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
   var p = (curr % 1200) / 1200;
   var lub = Math.exp(-Math.pow(p / 0.07, 2));
   var dub = Math.exp(-Math.pow((p - 0.35) / 0.05, 2));
@@ -723,7 +663,7 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   if (v > 255) v = 255;
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    lights.push({ id: id, channels: { red: 0, green: 0, blue: 0, cold: 0, warm: dither(v, beat, id % 4) } });
+    lights.push({ id: id, channels: { red: 0, green: 0, blue: 0, cold: 0, warm: Math.round(v) } });
   }
   return { lights: lights };
 }` },
@@ -773,16 +713,7 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   { name: "aurora (drifting curtains)", script: `function update(prev, curr, init){
   // Northern-lights curtains: three drifting interference waves per channel
   // (slow red, medium green, fast blue) wrapped in a slow room-wide shimmer,
-  // plus a cool mixture on the cold channel. Fully dithered.
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
+  // plus a cool mixture on the cold channel. No dithering: raw sine values.
   var t = curr / 1000;
   var lights = [];
   for (var id = 1; id <= 56; id++) {
@@ -794,8 +725,8 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
     var g = 200 * wave(0.6, 2.1);
     var b = 255 * wave(1.4, 4.2);
     var v = Math.min(255, r + g * 0.18 + b * 0.12);
-    lights.push({ id: id, channels: { red: dither(r, beat, id % 4), green: dither(g, beat, (id + 1) % 4),
-      blue: dither(b, beat, (id + 2) % 4), cold: dither(v, beat, (id + 3) % 4), warm: 0 } });
+    lights.push({ id: id, channels: { red: Math.round(r), green: Math.round(g),
+      blue: Math.round(b), cold: Math.round(v), warm: 0 } });
   }
   return { lights: lights };
 }` },
@@ -803,15 +734,6 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   // Digital rain: two falling brightness bands sweep the line of bulbs on
   // black, each column randomly offset so it reads as independent drops.
   function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
-  var beat = Math.floor(curr / 10);
   var t = curr / 1000;
   var lights = [];
   for (var id = 1; id <= 56; id++) {
@@ -821,7 +743,7 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
       return Math.pow(Math.max(0, s), 6) * 90 + (s > 0.96 ? (s - 0.96) / 0.04 * 165 : 0);
     }
     var g = Math.min(255, drop(0.9, 0) + drop(0.55, 3));
-    lights.push({ id: id, channels: { red: 0, green: dither(g, beat, id % 4), blue: 0, cold: 0, warm: 0 } });
+    lights.push({ id: id, channels: { red: 0, green: Math.round(g), blue: 0, cold: 0, warm: 0 } });
   }
   return { lights: lights };
 }` },
@@ -830,14 +752,6 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   // the previous one, with a per-light sparkle and a cold-white pop on each
   // change. Fully time-derived so it works as a single shader.
   function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
   function color(step) {
     var h = hash(step);
     return [
@@ -851,15 +765,14 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   var m = since / 900; m = m * m * (3 - 2 * m);   // smoothstep cross-fade
   var prevc = color(step - 1), newc = color(step);
   var pop = since < 90 ? Math.round(255 * (1 - since / 90)) : 0;
-  var beat = Math.floor(curr / 10);
   var lights = [];
   for (var id = 1; id <= 56; id++) {
     var jit = 1 + Math.floor(hash(id * 13 + step) * 26);   // 1..26 sparkle
     var r = prevc[0] * (1 - m) + newc[0] * m + jit / 2 - 6;
     var g = prevc[1] * (1 - m) + newc[1] * m + jit / 2 - 6;
     var b = prevc[2] * (1 - m) + newc[2] * m + jit / 2 - 6;
-    lights.push({ id: id, channels: { red: dither(Math.min(255, r), beat, id % 4),
-      green: dither(Math.min(255, g), beat, (id + 1) % 4), blue: dither(Math.min(255, b), beat, (id + 2) % 4),
+    lights.push({ id: id, channels: { red: Math.round(Math.min(255, r)),
+      green: Math.round(Math.min(255, g)), blue: Math.round(Math.min(255, b)),
       cold: pop, warm: 0 } });
   }
   return { lights: lights };
@@ -885,17 +798,8 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   // ~70 ms by construction (additive levels 0..24 are near-invisible on an
   // 8-bit warm emitter), so the eye never waits on the worst staircase the
   // 8-bit output has. Ramp: 0..25 in the first 5% of the cycle, then 25..255
-  // over the remaining 95%.
-  function dither(v, beat, phase) {
-    if (v < 12) return Math.round(v);
-    var whole = Math.floor(v);
-    var frac = v - whole;
-    var q = Math.floor(frac * 4 + 0.5);
-    if (q >= 4) return whole + 1;
-    return whole + ((beat + phase) % 4 < q ? 1 : 0);
-  }
+  // over the remaining 95%. No dithering: raw ramp value.
   var p = (curr % 4000) / 4000;
-  var beat = Math.floor(curr / 10);
   var v;
   if (p < 0.05) {
     v = (p / 0.05) * 25;
@@ -904,7 +808,7 @@ const DEMOS = [  { name: "warm breathe (all BR)", script: `function update(prev,
   }
   var lights = [];
   for (var id = 1; id <= 56; id++) {
-    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm: dither(v, beat, id % 4) } });
+    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm: Math.round(v) } });
   }
   return { lights: lights };
 }` },
