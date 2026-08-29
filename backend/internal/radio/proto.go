@@ -205,11 +205,14 @@ func parseStatus(p []byte) Status {
 		if n > 16 {
 			n = 16
 		}
-		if len(p) >= 77+4*n {
-			r := make([]uint32, 0, n)
-			for i := 0; i < n; i++ {
-				r = append(r, binary.LittleEndian.Uint32(p[77+4*i:]))
+		r := make([]uint32, 0, n)
+		for i := range n {
+			if len(p) < 77+4*(i+1) {
+				break
 			}
+			r = append(r, binary.LittleEndian.Uint32(p[77+4*i:]))
+		}
+		if len(r) > 0 {
 			s.RecentPauses = r
 		}
 	}
