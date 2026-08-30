@@ -640,11 +640,12 @@ const DEMOS = [  { name: "warm breathe (all 55)", script: `function update(prev,
 }` },
   { name: "heartbeat (soft lub-dub)", script: `function update(prev, curr, init){
   // Soft room-wide heartbeat: two broad slow swells per ~1.6 s beat. The
-  // gaussians are wide (sigma ~200 ms) so it reads as a gentle thump, never
-  // a strobe.
+  // gaussian peaks sit inside the window (p 0.30 / 0.62) with their tails at
+  // ~0 on both edges, so the wave is continuous across the wrap — a hard
+  // attack at the window boundary would read as a strobe flash, not a thump.
   var p = (curr % 1600) / 1600;
-  var lub = Math.exp(-Math.pow(p / 0.15, 2));
-  var dub = Math.exp(-Math.pow((p - 0.4) / 0.12, 2));
+  var lub = Math.exp(-Math.pow((p - 0.30) / 0.10, 2));
+  var dub = Math.exp(-Math.pow((p - 0.62) / 0.09, 2));
   var v = 60 + 150 * (lub + 0.75 * dub);
   if (v > 255) v = 255;
   var lights = [];
@@ -772,16 +773,19 @@ const DEMOS = [  { name: "warm breathe (all 55)", script: `function update(prev,
   return { lights: [ { id: BLINK_ID, channels: { red:0, green:0, blue:0, cold:0, warm: on?255:0 } } ] };
 }` },
   { name: "fader with fast low ramp", script: `function update(prev, curr, init){
-  // Ramp warm 0..255 over 8 s, but the first ~25 levels are blasted through
-  // in ~150 ms by construction (additive levels 0..24 are near-invisible on an
-  // 8-bit warm emitter). Ramp: 0..25 in the first 5% of the cycle, then
-  // 25..255 over the remaining 95%.
+  // Continuous warm ramp, 8 s period: 0..255 up over 3.8 s, back down to 25
+  // over 3.45 s, then the last 25 levels blasted to 0 over ~0.75 s (additive
+  // levels 0..24 are near-invisible on an 8-bit emitter, so the fast tail
+  // does not show as a step). Every segment joins continuously — a sawtooth
+  // reset from 255 to 0 in one frame would flash each cycle.
   var p = (curr % 8000) / 8000;
   var v;
-  if (p < 0.05) {
-    v = (p / 0.05) * 25;
+  if (p < 0.475) {
+    v = 255 * (p / 0.475);
+  } else if (p < 0.906) {
+    v = 255 - 230 * ((p - 0.475) / 0.431);
   } else {
-    v = 25 + (p - 0.05) / 0.95 * 230;
+    v = 25 * (1 - (p - 0.906) / 0.094);
   }
   var lights = [];
   for (var id = 1; id <= 55; id++) {
