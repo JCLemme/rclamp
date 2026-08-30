@@ -790,20 +790,21 @@ const DEMOS = [  { name: "warm breathe (all 55)", script: `function update(prev,
   return { lights: lights };
 }` },
   { name: "wandering flicker (merge demo)", script: `function update(prev, curr, init){
-  // One bulb flickers softly for a couple of seconds, then a different bulb
-  // takes over. Blank-means-merge: only the target bulb is listed, so the
-  // rest of the room keeps its current value.
-  function pick(target) {
-    return ((Math.random() * 997) + target * 31) % 1;
-  }
-  var phase = Math.floor(curr / 2600);          // 2.6 s per bulb
-  var target = 1 + Math.floor(pick(phase) * 55); // 1..55
+  // One bulb flickers softly for ~2.6 s, then a different bulb takes over.
+  // The target derives from a deterministic hash of the wall-clock window —
+  // NOT Math.random: the sandbox never seeds it (stock V8 random), so a
+  // random draw here would pick a fresh bulb every 10 ms tick and the 2.6 s
+  // window would collapse to one frame per bulb. Blank-means-merge: only the
+  // target bulb is listed, so the rest of the room keeps its current value.
+  function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
+  var phase = Math.floor(curr / 2600);            // 2.6 s per bulb
+  var target = 1 + Math.floor(hash(phase * 7 + 3) * 55); // 1..55, stable per window
   var sub = curr % 2600;
-  var flicker = Math.sin(sub / 71) * 22 * Math.sin(sub / 17) * Math.sin(sub / 8.1);
-  var base = 170;
-  var v = Math.min(255, Math.max(0, base + flicker));
+  // Soft shimmer, not a strobe: slow sines only (periods ~1 s, 420 ms, 180 ms).
+  var flicker = 20*Math.sin(sub/160) + 14*Math.sin(sub/67) + 8*Math.sin(sub/29);
+  var v = Math.min(255, Math.max(0, Math.round(170 + flicker)));
   return { lights: [ { id: target, channels: { red:0, green:0, blue:0,
-    cold: Math.min(255, Math.round(v)), warm: Math.min(255, Math.round(v*0.6)) } } ] };
+    cold: v, warm: Math.round(v*0.6) } } ] };
 }` },
   { name: "all off (reset)", script: `function update(prev, curr, init){
   var lights = [];
