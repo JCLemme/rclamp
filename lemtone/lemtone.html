@@ -12,88 +12,74 @@
     --mono:ui-monospace,SFMono-Regular,Menlo,"JetBrains Mono",Consolas,monospace;
   }
   *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.55;
-    -webkit-font-smoothing:antialiased}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased}
   .wrap{max-width:1140px;margin:0 auto;padding:26px 22px 48px}
-
   .brand{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding-bottom:16px;margin-bottom:22px}
   .brand .mark{font-size:21px;font-weight:650;letter-spacing:-.02em}
   .brand .mark span{color:var(--faint);font-weight:500}
   .brand .tag{color:var(--dim);font-size:13px;margin-left:auto;text-align:right}
-
   .grid{display:grid;grid-template-columns:376px 1fr;gap:20px;align-items:start}
   @media(max-width:840px){.grid{grid-template-columns:1fr}}
   .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
   .card+.card{margin-top:16px}
   .eyebrow{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--faint);margin:0 0 14px}
-
   canvas{display:block;max-width:100%}
   #cie{width:100%;height:auto;border-radius:8px;background:var(--sunk);cursor:crosshair;touch-action:none}
-  .key{display:flex;gap:18px;font-size:11px;color:var(--dim);margin-top:10px;flex-wrap:wrap}
+  .key{display:flex;gap:16px;font-size:11px;color:var(--dim);margin-top:10px;flex-wrap:wrap}
   .key i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;vertical-align:middle}
-
+  .devs{display:flex;flex-wrap:wrap;gap:7px;margin-bottom:4px}
+  .devs button{background:transparent;color:var(--dim);border:1px solid var(--line2);border-radius:7px;padding:6px 10px;font-size:12px;cursor:pointer}
+  .devs button.on{border-color:var(--ink);color:var(--ink);background:#171a20}
   .fld{margin-top:18px}
-  .fld:first-child{margin-top:0}
   .fld .row{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:6px}
   .fld .row span{color:var(--dim);font-size:12px}
   .fld .row b{font-family:var(--mono);font-size:13px;color:var(--ink)}
   input[type=range]{width:100%;accent-color:#6ea8ff;cursor:pointer;height:20px}
   input[type=checkbox]{accent-color:#6ea8ff;width:16px;height:16px}
   .cap{color:var(--faint);font-size:11px;margin-top:7px}
-
   .seg{margin-top:18px;padding-top:16px;border-top:1px solid var(--hair)}
   .seg .row{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
   .seg .row span{color:var(--dim);font-size:12px}
-
   .chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:16px;padding-top:16px;border-top:1px solid var(--hair)}
-  .chips button{background:transparent;color:var(--dim);border:1px solid var(--line2);border-radius:7px;
-    padding:6px 10px;font-size:12px;cursor:pointer;transition:.12s}
+  .chips button{background:transparent;color:var(--dim);border:1px solid var(--line2);border-radius:7px;padding:6px 10px;font-size:12px;cursor:pointer}
   .chips button:hover{border-color:var(--ink);color:var(--ink)}
-
-  .prow{display:flex;justify-content:space-between;align-items:center;padding:7px 8px;cursor:pointer;border-radius:6px;
-    font-size:12px;color:var(--dim);border-bottom:1px solid var(--hair)}
+  .prow{display:flex;justify-content:space-between;align-items:center;padding:7px 8px;cursor:pointer;border-radius:6px;font-size:12px;color:var(--dim);border-bottom:1px solid var(--hair)}
   .prow:last-of-type{border-bottom:0}
   .prow:hover{background:var(--sunk)}
   .prow .k{font-family:var(--mono);font-weight:600}
   .prow .xy{font-family:var(--mono);color:var(--faint);font-size:11px}
   .prow .xy b{color:var(--ink);font-weight:600}
 
-  /* output */
   .out{display:grid;grid-template-columns:210px 1fr;gap:20px}
   @media(max-width:560px){.out{grid-template-columns:1fr}}
   .chip{border-radius:10px;overflow:hidden;border:1px solid var(--line2);align-self:start}
-  .chip .fill{height:186px}
+  .chip .fill{height:186px;position:relative;display:flex;align-items:center;justify-content:center}
+  .chip .fill .off{font-family:var(--mono);font-size:14px;letter-spacing:.18em;color:#6b7280}
   .chip .lab{background:#f4f4f2;color:#15161a;padding:12px 13px}
   .chip .lab .b{font-size:9px;letter-spacing:.22em;color:#9a9a95}
   .chip .lab .code{font-family:var(--mono);font-size:15px;font-weight:600;margin-top:3px;letter-spacing:-.01em}
   .chip .lab .m{font-family:var(--mono);font-size:11px;color:#6c6d70;margin-top:5px}
-
   .bars{display:flex;flex-direction:column;gap:8px}
-  .bar{display:grid;grid-template-columns:18px 1fr 42px;align-items:center;gap:11px;font-size:12px}
+  .bar{display:grid;grid-template-columns:34px 1fr 42px;align-items:center;gap:11px;font-size:12px}
   .bar .k{font-family:var(--mono);font-weight:600}
   .bar .track{height:11px;background:var(--sunk);border-radius:6px;overflow:hidden}
   .bar .fill{height:100%;border-radius:6px;transition:width .07s linear}
   .bar b{font-family:var(--mono);text-align:right;color:var(--dim)}
-
   .spec{margin-top:18px;background:var(--sunk);border:1px solid var(--line);border-radius:9px;overflow:hidden}
   .speccap{font-size:11px;color:var(--faint);margin-top:8px}
   .speccap u{text-decoration:none;color:var(--ink);border-bottom:1px dashed var(--faint)}
-
-  .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin-top:18px;background:var(--line);
-    border:1px solid var(--line);border-radius:9px;overflow:hidden}
+  .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;margin-top:18px;background:var(--line);border:1px solid var(--line);border-radius:9px;overflow:hidden}
   @media(max-width:560px){.metrics{grid-template-columns:repeat(2,1fr)}}
   .metric{background:var(--panel);padding:11px 13px}
   .metric .l{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
   .metric .v{font-family:var(--mono);font-size:15px;margin-top:3px}
   .metric .v.warn{color:#f28b82} .metric .v.good{color:#8fd6b4}
   .metric .v small{color:var(--dim);font-size:11px}
-
   .status{margin-top:16px;font-size:13px;color:var(--dim);border-left:2px solid var(--line2);padding:2px 0 2px 12px}
+  .status.dark{border-left-color:#f28b82}
   .status b{color:var(--ink);font-weight:600}
-
   .def{color:var(--dim);font-size:12.5px;line-height:1.65}
-  .def p{margin:0 0 11px}
-  .def p:last-child{margin-bottom:0}
+  .def p{margin:0 0 11px} .def p:last-child{margin-bottom:0}
   .def b{color:var(--ink);font-weight:600}
   .def code{font-family:var(--mono);color:var(--ink);font-size:12px}
 </style>
@@ -102,13 +88,16 @@
 <div class="wrap">
   <div class="brand">
     <div class="mark">Lemtone<span>°</span></div>
-    <div class="tag">a standardized color space for RGBCW light</div>
+    <div class="tag">a standardized color space for multi-primary light</div>
   </div>
 
   <div class="grid">
     <div>
       <div class="card">
-        <p class="eyebrow">Target</p>
+        <p class="eyebrow">Bulb</p>
+        <div class="devs" id="devs"></div>
+
+        <p class="eyebrow" style="margin:16px 0 12px">Target</p>
         <canvas id="cie" width="640" height="600"></canvas>
         <div class="key">
           <span><i style="background:#fff"></i>requested</span>
@@ -116,14 +105,11 @@
           <span>click or drag</span>
         </div>
 
-        <div class="fld" style="margin-top:18px">
-          <div class="row"><span>Brightness</span><b id="brVal"></b></div>
-          <input id="br" type="range" min="0.05" max="5" step="0.01" value="2">
-        </div>
-        <div class="fld">
-          <div class="row"><span>Fidelity</span><b id="fiVal"></b></div>
+        <div class="fld"><div class="row"><span>Brightness</span><b id="brVal"></b></div>
+          <input id="br" type="range" min="0.05" max="5" step="0.01" value="2"></div>
+        <div class="fld"><div class="row"><span>Fidelity</span><b id="fiVal"></b></div>
           <input id="fi" type="range" min="0" max="1" step="0.01" value="1">
-          <div class="cap">Narrow-band (vivid) → broadband (natural). Acts only on unsaturated colors.</div>
+          <div class="cap">Narrow-band (vivid) → broadband (natural). Acts only on unsaturated colors, and only if the bulb has whites.</div>
         </div>
 
         <div class="seg">
@@ -148,7 +134,7 @@
         <p class="eyebrow">Output</p>
         <div class="out">
           <div class="chip">
-            <div class="fill" id="sw"></div>
+            <div class="fill" id="sw"><span class="off" id="offlbl" hidden>DARK</span></div>
             <div class="lab"><div class="b">LEMTONE</div><div class="code" id="code"></div><div class="m" id="chipmeta"></div></div>
           </div>
           <div class="bars" id="bars"></div>
@@ -164,27 +150,23 @@
       <div class="card">
         <p class="eyebrow">Definition</p>
         <div class="def">
-          <p>A Lemtone is a device-independent target — <code>chromaticity · brightness · fidelity</code> — resolved to
-          five channel levels per bulb, so the same code reads identically across brands. Brightness is guaranteed:
-          a color too saturated to reach the requested level desaturates toward white rather than going dim, and the
-          drift is reported. Whites are colors on the blackbody curve; room lighting is the same model at high fidelity.</p>
+          <p>A Lemtone is a device-independent target — <code>chromaticity · brightness · fidelity</code> — resolved to a
+          bulb's channels, so the same code reads identically across brands. Brightness is guaranteed: a color too
+          saturated to reach the requested level desaturates toward white rather than going dim.</p>
 
-          <p><b>What fidelity actually does.</b> A target is a point in CIE tristimulus space (<code>XYZ</code> =
-          chromaticity + luminance). Each channel adds a fixed <code>XYZ</code> scaled by its duty, so the output is
-          <code>Σ dᵢ·XYZᵢ</code> — three equations (X, Y, Z) in five unknowns. Two degrees of freedom are left over:
-          overall brightness, and how much of the color is built from the broad white LEDs versus the narrow R/G/B.
-          Both give the <i>same</i> xy and Y — they are metamers: identical color, different spectrum.</p>
+          <p><b>Fidelity</b> picks the spectrum for a given color. Output is <code>Σ dᵢ·XYZᵢ</code> — three equations
+          (X, Y, Z), N channels, leaving spare freedom. Fixing a white level <code>w</code>, the R/G/B duties that still
+          hit the exact target come from inverting the 3×3 primary matrix; feasible <code>w ∈ [w_min, w_max]</code>, and
+          fidelity selects <code>w = w_min + f·(w_max − w_min)</code>: 0 = narrow/vivid/low-CRI, 1 = broadband/natural/high-CRI.
+          Two settings, same color — metamers. It only has room on unsaturated colors, and only when the bulb has whites.</p>
 
-          <p>Fidelity picks that second freedom. Let a scalar <code>w</code> be the white level; for each <code>w</code>,
-          the R/G/B duties that still land on the exact target are fixed by inverting the 3×3 primary matrix. Sweeping
-          <code>w</code> traces every valid mix, bounded by <code>[w_min, w_max]</code> — the range over which no duty
-          leaves 0–1. Fidelity <code>f</code> then selects <code>w = w_min + f · (w_max − w_min)</code>: <b>0</b> = least
-          white (narrow spikes, vivid, low CRI), <b>1</b> = most white (broadband, natural, high CRI).</p>
-
-          <p>That range is why fidelity only affects unsaturated colors. At a fully saturated target the pure primaries
-          are the only way to reach it — any white would shift the chromaticity — so <code>w_min = w_max</code>, the
-          range collapses to a point, and fidelity has nothing to choose. Its influence grows as the target moves
-          toward white.</p>
+          <p><b>Hue-aware fail-dark.</b> A bulb that can't reach the color renders its best attempt — <i>unless</i> that
+          attempt is a wrong color, in which case it goes <b>dark</b> rather than pollute the scene. In CIE u′v′, the gap to
+          the bulb's nearest reachable color is split into a <b>hue error</b> (sideways off the white→target ray) and
+          <b>washout</b> (how far under-saturated, past a free allowance). Under-saturation is cheap; hue error and opposite
+          tint are not. If the combined gap exceeds a threshold the bulb goes dark — so a bulb straining at its own gamut
+          edge in the right hue renders (out of spec on depth), while a warm-white bulb asked for red, or a white asked for
+          a saturated color, switches off.</p>
         </div>
       </div>
     </div>
@@ -193,273 +175,303 @@
 
 <script>
 "use strict";
-const L0=380,L1=730,DL=5; const LAM=[]; for(let l=L0;l<=L1;l+=DL) LAM.push(l); const N=LAM.length;
-
-// CIE 1931 CMF (Wyman analytic approximation)
+const L0=380,L1=730,DL=5;const LAM=[];for(let l=L0;l<=L1;l+=DL)LAM.push(l);const N=LAM.length;
 function gau(x,mu,s1,s2){const s=x<mu?s1:s2;const t=(x-mu)/s;return Math.exp(-0.5*t*t);}
 const xbar=l=>1.056*gau(l,599.8,37.9,31.0)+0.362*gau(l,442.0,16.0,26.7)-0.065*gau(l,501.1,20.4,26.2);
 const ybar=l=>0.821*gau(l,568.8,46.9,40.5)+0.286*gau(l,530.9,16.3,31.1);
 const zbar=l=>1.217*gau(l,437.0,11.8,36.0)+0.681*gau(l,459.0,26.0,13.8);
 const XB=LAM.map(xbar),YB=LAM.map(ybar),ZB=LAM.map(zbar);
-
 const gaussSPD=(mu,sig)=>LAM.map(l=>Math.exp(-0.5*((l-mu)/sig)**2));
 const planckSPD=T=>LAM.map(l=>(Math.pow(l,-5))/(Math.exp(1.4388e7/(l*T))-1));
-const normPeak=a=>{const m=Math.max(...a);return a.map(v=>v/m);};
 function spdToXYZ(s){let X=0,Y=0,Z=0;for(let i=0;i<N;i++){X+=s[i]*XB[i];Y+=s[i]*YB[i];Z+=s[i]*ZB[i];}return[X*DL,Y*DL,Z*DL];}
 const xyOf=X=>{const s=X[0]+X[1]+X[2];return s>0?[X[0]/s,X[1]/s]:[0,0];};
-
-const PRIM=[
-  {key:"R",col:"#ff5b5b",raw:gaussSPD(625,11),maxLum:0.25},
-  {key:"G",col:"#5fd06a",raw:gaussSPD(525,15),maxLum:0.40},
-  {key:"B",col:"#5b8dff",raw:gaussSPD(460,12),maxLum:0.12},
-  {key:"C",col:"#cfe3ff",raw:normPeak(planckSPD(6500)),maxLum:1.00},
-  {key:"W",col:"#ffd39a",raw:normPeak(planckSPD(2700)),maxLum:1.00},
-];
-PRIM.forEach(p=>{const xyz=spdToXYZ(p.raw);const k=p.maxLum/xyz[1];
-  p.spd=p.raw.map(v=>v*k); p.XYZ=spdToXYZ(p.spd); p.xy=xyOf(p.XYZ);});
-const ANCHOR=PRIM[1].maxLum;
-const Pr=PRIM[0].XYZ,Pg=PRIM[1].XYZ,Pb=PRIM[2].XYZ,Pc=PRIM[3].XYZ,Pw=PRIM[4].XYZ;
-const WHITE=[0.3127,0.3290];
-
-function inv3(m){const[a,b,c]=m[0],[d,e,f]=m[1],[g,h,i]=m[2];
-  const A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g;const det=a*A+b*B+c*C;if(Math.abs(det)<1e-12)return null;
+const inv3=m=>{const[a,b,c]=m[0],[d,e,f]=m[1],[g,h,i]=m[2];const A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g;const det=a*A+b*B+c*C;
   const D=-(b*i-c*h),E=a*i-c*g,F=-(a*h-b*g),G=b*f-c*e,H=-(a*f-c*d),I=a*e-b*d;
-  return[[A/det,D/det,G/det],[B/det,E/det,H/det],[C/det,F/det,I/det]];}
+  return[[A/det,D/det,G/det],[B/det,E/det,H/det],[C/det,F/det,I/det]];};
 const mul3=(m,v)=>[m[0][0]*v[0]+m[0][1]*v[1]+m[0][2]*v[2],m[1][0]*v[0]+m[1][1]*v[1]+m[1][2]*v[2],m[2][0]*v[0]+m[2][1]*v[1]+m[2][2]*v[2]];
-const Ainv=inv3([[Pr[0],Pg[0],Pb[0]],[Pr[1],Pg[1],Pb[1]],[Pr[2],Pg[2],Pb[2]]]);
-
-function bary(p){const[x,y]=p,[x1,y1]=PRIM[0].xy,[x2,y2]=PRIM[1].xy,[x3,y3]=PRIM[2].xy;
-  const det=(y2-y3)*(x1-x3)+(x3-x2)*(y1-y3);
-  const a=((y2-y3)*(x-x3)+(x3-x2)*(y-y3))/det,b=((y3-y1)*(x-x3)+(x1-x3)*(y-y3))/det;return[a,b,1-a-b];}
-function clampToGamut(p){let bc=bary(p);if(bc[0]>=0&&bc[1]>=0&&bc[2]>=0)return p;
-  bc=bc.map(v=>Math.max(0,v));const s=bc[0]+bc[1]+bc[2];bc=bc.map(v=>v/s);
-  return[bc[0]*PRIM[0].xy[0]+bc[1]*PRIM[1].xy[0]+bc[2]*PRIM[2].xy[0],
-         bc[0]*PRIM[0].xy[1]+bc[1]*PRIM[1].xy[1]+bc[2]*PRIM[2].xy[1]];}
+const dist=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const lerpTo=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
-function gamutEdgeAt(theta){const dx=Math.cos(theta),dy=Math.sin(theta);
-  const V=[PRIM[0].xy,PRIM[1].xy,PRIM[2].xy];let best=null;
-  for(let i=0;i<3;i++){const a=V[i],b=V[(i+1)%3],ex=b[0]-a[0],ey=b[1]-a[1];
-    const det=dx*(-ey)-(-ex)*dy;if(Math.abs(det)<1e-12)continue;
-    const rx=a[0]-WHITE[0],ry=a[1]-WHITE[1];
-    const t=(rx*(-ey)-(-ex)*ry)/det,u=(dx*ry-dy*rx)/det;
+const cl=v=>Math.min(1,Math.max(0,v));
+const uvp=p=>{const d=-2*p[0]+12*p[1]+3;return[4*p[0]/d,9*p[1]/d];};
+const duv=(a,b)=>{const A=uvp(a),B=uvp(b);return Math.hypot(A[0]-B[0],A[1]-B[1]);};
+const WHITE=[0.3127,0.3290], ANCHOR=0.40;
+const COLS={R:"#ff5b5b",G:"#5fd06a",B:"#5b8dff",C:"#cfe3ff",W:"#ffd39a",M:"#e2e8f2",GEL:"#8bd17a"};
+
+// CCT via Robertson (1968)
+const ROBERTSON=[
+[0,0.18006,0.26352,-0.24341],[10,0.18066,0.26589,-0.25479],[20,0.18133,0.26846,-0.26876],
+[30,0.18208,0.27119,-0.28539],[40,0.18293,0.27407,-0.30470],[50,0.18388,0.27709,-0.32675],
+[60,0.18494,0.28021,-0.35156],[70,0.18611,0.28342,-0.37915],[80,0.18740,0.28668,-0.40955],
+[90,0.18880,0.28997,-0.44278],[100,0.19032,0.29326,-0.47888],[125,0.19462,0.30141,-0.58204],
+[150,0.19962,0.30921,-0.70471],[175,0.20525,0.31647,-0.84901],[200,0.21142,0.32312,-1.01820],
+[225,0.21807,0.32909,-1.21680],[250,0.22511,0.33439,-1.45120],[275,0.23247,0.33904,-1.72980],
+[300,0.24010,0.34308,-2.06370],[325,0.24792,0.34655,-2.46810],[350,0.25591,0.34951,-2.96410],
+[375,0.26400,0.35200,-3.58140],[400,0.27218,0.35407,-4.36330],[425,0.28039,0.35577,-5.37620],
+[450,0.28863,0.35714,-6.72620],[475,0.29685,0.35823,-8.59550],[500,0.30505,0.35907,-11.3240],
+[525,0.31320,0.35968,-15.6280],[550,0.32129,0.36011,-23.3250],[575,0.32931,0.36038,-40.7700],
+[600,0.33724,0.36051,-116.450]];
+function cctOf(p){const x=p[0],y=p[1],den=(-2*x+12*y+3);const u=4*x/den,v=6*y/den;let lastdt=0;
+  for(let i=1;i<31;i++){const R=ROBERTSON[i];const n=Math.sqrt(1+R[3]*R[3]);const du=1/n,dv=R[3]/n;
+    let dt=-(u-R[1])*dv+(v-R[2])*du;
+    if(dt<=0||i===30){if(dt>0)dt=0;dt=-dt;const f=(i===1)?0:dt/(lastdt+dt);return 1e6/(ROBERTSON[i-1][0]*f+R[0]*(1-f));}
+    lastdt=dt;}
+  return NaN;}
+
+// ---------- bulbs ----------
+function rawSPD(d){
+  if(d.gel){const inc=planckSPD(d.gel.baseCct);return LAM.map((l,i)=>inc[i]*(Math.exp(-0.5*((l-d.gel.center)/d.gel.sig)**2)+d.gel.floor));}
+  if(d.cct)return planckSPD(d.cct);
+  return gaussSPD(d.wl,d.sig||12);}
+function makeBulb(name,klass,defs,caps){
+  const CH={};
+  for(const key in defs){const d=defs[key];const raw=rawSPD(d);const xyzRaw=spdToXYZ(raw),k=d.maxLum/xyzRaw[1];
+    const spd=raw.map(v=>v*k),XYZ=spdToXYZ(spd);
+    const label=d.gel?`${d.gel.baseCct}K+gel`:d.cct?`${d.cct}K`:`${d.wl}nm`;
+    CH[key]={XYZ,xy:xyOf(XYZ),maxLum:d.maxLum,spd,col:COLS[key]||"#ccc",label};}
+  const b={name,klass,CH,caps,chan:Object.keys(CH)};
+  if(caps.rgb){b.Ainv=inv3([[CH.R.XYZ[0],CH.G.XYZ[0],CH.B.XYZ[0]],[CH.R.XYZ[1],CH.G.XYZ[1],CH.B.XYZ[1]],[CH.R.XYZ[2],CH.G.XYZ[2],CH.B.XYZ[2]]]);
+    b.tri=[CH.R.xy,CH.G.xy,CH.B.xy];}
+  if(CH.C)b.Cxy=CH.C.xy; if(CH.W)b.Wxy=CH.W.xy;
+  return b;}
+const BULBS=[
+  makeBulb("Aurora","RGBCW",{R:{wl:625,maxLum:.25},G:{wl:525,maxLum:.40},B:{wl:460,maxLum:.12},C:{cct:6500,maxLum:1.0},W:{cct:2700,maxLum:1.0}},{rgb:true,white:"cw"}),
+  makeBulb("Nova","RGB",{R:{wl:635,maxLum:.22},G:{wl:530,maxLum:.42},B:{wl:467,maxLum:.14}},{rgb:true,white:"none"}),
+  makeBulb("Ember","2700K dimmer",{W:{cct:2700,maxLum:.90}},{rgb:false,mono:"W"}),
+  makeBulb("Halo","4000K dimmer",{M:{cct:4000,maxLum:.95}},{rgb:false,mono:"M"}),
+  makeBulb("Fern","gel-green incand.",{GEL:{gel:{baseCct:2900,center:535,sig:38,floor:0.02},maxLum:.30}},{rgb:false,mono:"GEL"}),
+];
+const REF=BULBS[0];
+let BULB=BULBS[0];
+
+// ---------- geometry ----------
+function bary(p,tri){const[[x1,y1],[x2,y2],[x3,y3]]=tri,[x,y]=p;const det=(y2-y3)*(x1-x3)+(x3-x2)*(y1-y3);
+  return[((y2-y3)*(x-x3)+(x3-x2)*(y-y3))/det,((y3-y1)*(x-x3)+(x1-x3)*(y-y3))/det];}
+function clampTri(p,tri){const[a,c]=bary(p,tri),d=1-a-c;if(a>=0&&c>=0&&d>=0)return p;
+  let bc=[Math.max(0,a),Math.max(0,c),Math.max(0,d)];const s=bc[0]+bc[1]+bc[2];bc=bc.map(v=>v/s);
+  return[bc[0]*tri[0][0]+bc[1]*tri[1][0]+bc[2]*tri[2][0],bc[0]*tri[0][1]+bc[1]*tri[1][1]+bc[2]*tri[2][1]];}
+function gamutEdgeAt(theta,tri){const dx=Math.cos(theta),dy=Math.sin(theta);let best=null;
+  for(let i=0;i<3;i++){const a=tri[i],b=tri[(i+1)%3],ex=b[0]-a[0],ey=b[1]-a[1];const det=dx*(-ey)-(-ex)*dy;if(Math.abs(det)<1e-12)continue;
+    const rx=a[0]-WHITE[0],ry=a[1]-WHITE[1];const t=(rx*(-ey)-(-ex)*ry)/det,u=(dx*ry-dy*rx)/det;
     if(t>1e-6&&u>=-1e-6&&u<=1+1e-6){if(!best||t<best.t)best={t,p:[WHITE[0]+t*dx,WHITE[1]+t*dy]};}}
   return best?best.p:WHITE.slice();}
+function saturationOf(t){const dx=t[0]-WHITE[0],dy=t[1]-WHITE[1],d=Math.hypot(dx,dy);
+  const e=gamutEdgeAt(Math.atan2(dy,dx),REF.tri),ed=dist(e,WHITE);return ed>1e-6?Math.min(1,d/ed):0;}
 
-const cctOf=p=>{const n=(p[0]-0.3320)/(0.1858-p[1]);return 449*n**3+3525*n**2+6823.3*n+5520.33;};
-const Cxy=PRIM[3].xy, Wxy=PRIM[4].xy;
-function betaFor(p){const dx=Wxy[0]-Cxy[0],dy=Wxy[1]-Cxy[1];
-  const t=((p[0]-Cxy[0])*dx+(p[1]-Cxy[1])*dy)/(dx*dx+dy*dy);return Math.min(1,Math.max(0,t));}
-const weffXYZ=b=>[(1-b)*Pc[0]+b*Pw[0],(1-b)*Pc[1]+b*Pw[1],(1-b)*Pc[2]+b*Pw[2]];
-const prep=p=>{const u=[p[0]/p[1],1,(1-p[0]-p[1])/p[1]];const beta=betaFor(p);
-  return{beta,c1:mul3(Ainv,u),c2:mul3(Ainv,weffXYZ(beta))};};
-const cl=v=>Math.min(1,Math.max(0,v));
-function dutiesFor(p,lam,we,beta,c1,c2){
-  const r=lam*c1[0]-we*c2[0],g=lam*c1[1]-we*c2[1],b=lam*c1[2]-we*c2[2],c=we*(1-beta),w=we*beta,e=1e-6;
-  if(r<-e||g<-e||b<-e||r>1+e||g>1+e||b>1+e||c>1+e||w>1+e)return null;
-  return{r:cl(r),g:cl(g),b:cl(b),c:cl(c),w:cl(w)};}
-function maxLumAt(p){const{beta,c1,c2}=prep(p);let best={Y:0,duties:{r:0,g:0,b:0,c:0,w:0}};const steps=60;
-  for(let s=0;s<=steps;s++){const we=s/steps;let lo=0,hi=Infinity,ok=true;
-    for(let i=0;i<3;i++){const A=c1[i],off=we*c2[i];
-      if(Math.abs(A)<1e-9){if(-off<-1e-6||-off>1+1e-6){ok=false;break;}continue;}
-      let a=off/A,b=(1+off)/A;if(A<0){const t=a;a=b;b=t;}lo=Math.max(lo,a);hi=Math.min(hi,b);}
-    if(!ok||hi<lo||hi<=0)continue;const d=dutiesFor(p,hi,we,beta,c1,c2);if(d&&hi>best.Y)best={Y:hi,duties:d};}
+// ---------- per-bulb solver ----------
+function betaProj(p,b){const dx=b.Wxy[0]-b.Cxy[0],dy=b.Wxy[1]-b.Cxy[1];
+  const t=((p[0]-b.Cxy[0])*dx+(p[1]-b.Cxy[1])*dy)/(dx*dx+dy*dy);return Math.min(1,Math.max(0,t));}
+function prepDev(p,b){const u=[p[0]/p[1],1,(1-p[0]-p[1])/p[1]];let beta=0,Weff=[0,0,0],hasW=false;
+  if(b.caps.white==="cw"){beta=betaProj(p,b);Weff=[(1-beta)*b.CH.C.XYZ[0]+beta*b.CH.W.XYZ[0],(1-beta)*b.CH.C.XYZ[1]+beta*b.CH.W.XYZ[1],(1-beta)*b.CH.C.XYZ[2]+beta*b.CH.W.XYZ[2]];hasW=true;}
+  else if(b.caps.white==="w"){beta=1;Weff=b.CH.W.XYZ;hasW=true;}
+  return{beta,hasW,c1:mul3(b.Ainv,u),c2:hasW?mul3(b.Ainv,Weff):[0,0,0]};}
+function dutiesRGB(lam,we,pp,b){if(!pp.hasW)we=0;
+  const r=lam*pp.c1[0]-we*pp.c2[0],g=lam*pp.c1[1]-we*pp.c2[1],bl=lam*pp.c1[2]-we*pp.c2[2];
+  const c=pp.hasW&&b.caps.white==="cw"?we*(1-pp.beta):0, w=pp.hasW?(b.caps.white==="cw"?we*pp.beta:we):0, e=1e-6;
+  if(r<-e||g<-e||bl<-e||r>1+e||g>1+e||bl>1+e||c>1+e||w>1+e)return null;
+  const d={R:cl(r),G:cl(g),B:cl(bl)};if(b.CH.C)d.C=cl(c);if(b.CH.W)d.W=cl(w);return d;}
+function maxLumRGB(p,b){const pp=prepDev(p,b);let best={Y:0,duties:{}};const weCap=pp.hasW?1:0,steps=60;
+  for(let s=0;s<=steps;s++){const we=weCap*s/steps;let lo=0,hi=Infinity,ok=true;
+    for(let i=0;i<3;i++){const A=pp.c1[i],off=we*pp.c2[i];if(Math.abs(A)<1e-9){if(-off<-1e-6||-off>1+1e-6){ok=false;break;}continue;}
+      let a=off/A,bb=(1+off)/A;if(A<0){const t=a;a=bb;bb=t;}lo=Math.max(lo,a);hi=Math.min(hi,bb);}
+    if(!ok||hi<lo||hi<=0)continue;const d=dutiesRGB(hi,we,pp,b);if(d&&hi>best.Y)best={Y:hi,duties:d};}
   return best;}
-function feasibleWe(p,Yreq){const{beta,c1,c2}=prep(p);const steps=300;let lo=null,hi=null;
-  for(let s=0;s<=steps;s++){const we=s/steps;if(dutiesFor(p,Yreq,we,beta,c1,c2)){if(lo===null)lo=we;hi=we;}}
-  return lo===null?null:[lo,hi,beta,c1,c2];}
-function hitAt(p,Yreq,whiteFrac){const fw=feasibleWe(p,Yreq);if(!fw)return null;
-  const[lo,hi,beta,c1,c2]=fw;const we=lo+whiteFrac*(hi-lo);
-  return dutiesFor(p,Yreq,we,beta,c1,c2)||dutiesFor(p,Yreq,lo,beta,c1,c2);}
+function produceRGB(p,L,f,b){const pp=prepDev(p,b);if(!pp.hasW)return dutiesRGB(L,0,pp,b);
+  const steps=200;let lo=null,hi=null;for(let s=0;s<=steps;s++){const we=s/steps;if(dutiesRGB(L,we,pp,b)){if(lo===null)lo=we;hi=we;}}
+  if(lo===null)return null;const we=lo+f*(hi-lo);return dutiesRGB(L,we,pp,b)||dutiesRGB(L,lo,pp,b);}
+function produceMono(b,L){const k=b.caps.mono,kk=Math.min(1,L/b.CH[k].maxLum);return{duties:{[k]:kk},Y:kk*b.CH[k].maxLum};}
+const maxMono=b=>({Y:b.CH[b.caps.mono].maxLum,duties:{[b.caps.mono]:1}});
+const maxProduce=(p,b)=>b.caps.rgb?maxLumRGB(p,b):maxMono(b);
+function deviceProject(target,b){
+  if(b.caps.rgb){const p=clampTri(target,b.tri);return{p,cap:dist(p,target)};}
+  const xy=b.CH[b.caps.mono].xy;return{p:xy.slice(),cap:dist(xy,target)};}
 
-// Brightness honored; hue drifts toward white only when it must.
-function solve(target,Yreq,f){
-  const d=hitAt(target,Yreq,f);
-  if(d) return finalize(d,Yreq,"hold");
-  const dist=Math.hypot(WHITE[0]-target[0],WHITE[1]-target[1]); const steps=70;
-  const mt=maxLumAt(target); let bright={Y:mt.Y,duties:mt.duties};
-  for(let s=1;s<=steps;s++){
-    const dd=dist*s/steps; const p=lerpTo(target,WHITE,dd/dist);
-    const d2=hitAt(p,Yreq,f); if(d2) return finalize(d2,Yreq,"drift");
-    const ml=maxLumAt(p); if(ml.Y>bright.Y) bright={Y:ml.Y,duties:ml.duties};
-  }
-  return finalize(bright.duties,Yreq,"clamp");
-}
-function finalize(d,Yreq,mode){
-  const XYZ=[0,0,0],spd=new Array(N).fill(0),dut=[d.r,d.g,d.b,d.c,d.w];
-  for(let i=0;i<5;i++){for(let k=0;k<3;k++)XYZ[k]+=dut[i]*PRIM[i].XYZ[k];
-    for(let j=0;j<N;j++)spd[j]+=dut[i]*PRIM[i].spd[j];}
-  const xy=xyOf(XYZ);
-  return{duties:d,XYZ,spd,xy,achievedY:XYZ[1],requestedY:Yreq,mode,
-    drift:Math.hypot(xy[0]-TARGET[0],xy[1]-TARGET[1]),cct:cctOf(xy),rendering:renderScore(spd,xy)};
-}
+let TARGET;
+function finalize(b,d,Lreq,mode,achY){const XYZ=[0,0,0],spd=new Array(N).fill(0);
+  for(const k of b.chan){const dv=d[k]||0;if(!dv)continue;const ch=b.CH[k];
+    XYZ[0]+=dv*ch.XYZ[0];XYZ[1]+=dv*ch.XYZ[1];XYZ[2]+=dv*ch.XYZ[2];for(let j=0;j<N;j++)spd[j]+=dv*ch.spd[j];}
+  const s=XYZ[0]+XYZ[1]+XYZ[2],xy=s>0?[XYZ[0]/s,XYZ[1]/s]:TARGET.slice();
+  return{duties:d,XYZ,spd,xy,achievedY:achY!==undefined?achY:XYZ[1],requestedY:Lreq,drift:dist(xy,TARGET),cct:cctOf(xy),
+    natural:renderScore(spd,xy),off:false,mode};}
+const offResult=cap=>({duties:{},XYZ:[0,0,0],spd:new Array(N).fill(0),xy:TARGET.slice(),achievedY:0,requestedY:0,drift:cap,cct:NaN,natural:0,off:true,mode:"dark"});
+
+function driftSolve(b,p0,cap,Lreq,f,Dbud){const distW=dist(p0,WHITE),steps=70;
+  const m0=maxProduce(p0,b);let best={Y:m0.Y,duties:m0.duties};
+  const d0=produceRGB(p0,Lreq,f,b);if(d0&&Lreq<=m0.Y+1e-9)return finalize(b,d0,Lreq,"hold");
+  for(let s=1;s<=steps;s++){const dd=distW*s/steps;const p=lerpTo(p0,WHITE,dd/distW);const tot=dist(p,TARGET);
+    if(tot>Dbud+1e-9)break;const ml=maxProduce(p,b);
+    if(ml.Y>=Lreq-1e-9){const d=produceRGB(p,Lreq,f,b);if(d)return finalize(b,d,Lreq,"drift");}
+    if(ml.Y>best.Y)best={Y:ml.Y,duties:ml.duties};}
+  return finalize(b,best.duties,Lreq,"clamp",best.Y);}
+function currentSolve(b,target,Lreq,f){const{p,cap}=deviceProject(target,b);
+  if(b.caps.rgb)return driftSolve(b,p,cap,Lreq,f,Infinity);
+  const m=produceMono(b,Lreq);return finalize(b,m.duties,Lreq,"mono",m.Y);}
+
+// hue-aware fail-dark
+const HT=0.040, FREE=0.05;
+function hueGap(target,p){const T=uvp(target),Wp=uvp(WHITE),P=uvp(p);
+  const dir=[T[0]-Wp[0],T[1]-Wp[1]],len=Math.hypot(dir[0],dir[1]);
+  if(len<0.01)return duv(target,p);
+  const dn=[dir[0]/len,dir[1]/len],rel=[P[0]-Wp[0],P[1]-Wp[1]];
+  const along=rel[0]*dn[0]+rel[1]*dn[1],perp=rel[0]*(-dn[1])+rel[1]*dn[0];
+  if(along<0)return duv(target,p);
+  const radial=Math.max(0,(len-along)-FREE);
+  return Math.hypot(perp,radial);}
+function solve(b,target,Lreq,f){const{p,cap}=deviceProject(target,b);
+  if(hueGap(target,p)>HT)return offResult(cap);
+  return currentSolve(b,target,Lreq,f);}
+
 function renderScore(spd,xy){let cct=cctOf(xy);if(!isFinite(cct))cct=4000;cct=Math.min(9000,Math.max(1800,cct));
-  const ref=normArea(planckSPD(cct)),s=normArea(spd);let err=0;
-  for(let i=0;i<N;i++)err+=(s[i]-ref[i])**2;err=Math.sqrt(err/N);
+  const ref=normArea(planckSPD(cct)),s=normArea(spd);let err=0;for(let i=0;i<N;i++)err+=(s[i]-ref[i])**2;err=Math.sqrt(err/N);
   return Math.max(0,Math.min(100,100*(1-err*9)));}
 const normArea=a=>{let s=0;for(const v of a)s+=v;s=s||1;return a.map(v=>v/s);};
 
-function xyzToSwatch(XYZ){
-  let r=3.2406*XYZ[0]-1.5372*XYZ[1]-0.4986*XYZ[2];
-  let g=-0.9689*XYZ[0]+1.8758*XYZ[1]+0.0415*XYZ[2];
-  let b=0.0557*XYZ[0]-0.2040*XYZ[1]+1.0570*XYZ[2];
-  const tm=v=>{v=Math.max(0,v)*1.25;v=1-Math.exp(-v);return Math.max(0,Math.min(1,v));};
-  r=tm(r);g=tm(g);b=tm(b);
-  const gam=v=>v<=0.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-0.055;
-  return`rgb(${Math.round(gam(r)*255)},${Math.round(gam(g)*255)},${Math.round(gam(b)*255)})`;}
+// ================= UI =================
+const $=id=>document.getElementById(id);
+let TARGET_XY=REF.CH.R.xy.slice(); TARGET=TARGET_XY;
+const BC=["#f5a25d","#6ee7b7","#c58bff","#8fb3ff","#9ad06b"];
+
+const dv=$("devs");
+BULBS.forEach((b,i)=>{const btn=document.createElement("button");btn.textContent=b.name;
+  btn.onclick=()=>{BULB=b;[...dv.children].forEach(c=>c.classList.toggle("on",c===btn));buildProfile();render();};dv.appendChild(btn);});
+dv.children[0].classList.add("on");
+
+const PRESETS=[
+  {n:"Warm 2700K",xy:REF.CH.W.xy.slice(),br:2.0,fi:1},
+  {n:"Cool 6500K",xy:REF.CH.C.xy.slice(),br:2.2,fi:1},
+  {n:"Neutral 4000K",xy:BULBS[3].CH.M.xy.slice(),br:2.0,fi:1},
+  {n:"Monochromatic red",xy:REF.CH.R.xy.slice(),br:0.6,fi:0},
+  {n:"Deep blue",xy:REF.CH.B.xy.slice(),br:0.28,fi:0},
+  {n:"Muted green",xy:BULBS[4].CH.GEL.xy.slice(),br:0.7,fi:0.6},
+  {n:"Pastel yellow",xy:[0.42,0.44],br:1.2,fi:0.6},
+];
+const pc=$("presets");
+PRESETS.forEach(p=>{const b=document.createElement("button");b.textContent=p.n;
+  b.onclick=()=>{if($("anim").checked){$("anim").checked=false;animOn=false;cie.style.cursor="crosshair";}
+    TARGET_XY=clampTri(p.xy,REF.tri);TARGET=TARGET_XY;$("br").value=p.br;$("fi").value=p.fi;render();};pc.appendChild(b);});
+
+function buildProfile(){
+  $("profile").innerHTML=BULB.chan.map((k,i)=>{const ch=BULB.CH[k];
+    return`<div class="prow" data-i="${i}"><span class="k" style="color:${ch.col}">${k} · ${ch.label}</span>
+      <span class="xy"><b>${(ch.maxLum/ANCHOR).toFixed(2)} ref</b> · ${ch.xy[0].toFixed(3)}, ${ch.xy[1].toFixed(3)}</span></div>`;
+  }).join("")+`<div class="cap">Click a channel to drive it alone. R/G/B → monochromatic; whites/gel → that emitter (fidelity 1).</div>`;
+  document.querySelectorAll(".prow").forEach(el=>el.addEventListener("click",()=>selectPrimary(+el.dataset.i)));
+}
+function selectPrimary(i){
+  if($("anim").checked){$("anim").checked=false;animOn=false;cie.style.cursor="crosshair";}
+  const k=BULB.chan[i];
+  TARGET_XY=BULB.CH[k].xy.slice();TARGET=TARGET_XY;
+  $("fi").value=(k==="R"||k==="G"||k==="B")?0:1;
+  $("br").value=Math.max(0.05,Math.floor((BULB.CH[k].maxLum/ANCHOR)/0.01)*0.01-0.01);
+  render();
+}
+
+// CIE
+const cie=$("cie"),cx=cie.getContext("2d"),CW=cie.width,CH=cie.height,PAD=46;
+const XR=[0,0.75],YR=[0,0.85];
+const sx=x=>PAD+(x-XR[0])/(XR[1]-XR[0])*(CW-2*PAD),sy=y=>CH-PAD-(y-YR[0])/(YR[1]-YR[0])*(CH-2*PAD);
+const ix=px=>XR[0]+(px-PAD)/(CW-2*PAD)*(XR[1]-XR[0]),iy=py=>YR[0]+(CH-PAD-py)/(CH-2*PAD)*(YR[1]-YR[0]);
+const LOCUS=[];for(let l=400;l<=700;l+=2){const X=xbar(l),Y=ybar(l),Z=zbar(l),s=X+Y+Z;LOCUS.push([X/s,Y/s]);}
+function drawCIE(res){cx.clearRect(0,0,CW,CH);
+  cx.save();cx.beginPath();LOCUS.forEach((p,i)=>{const X=sx(p[0]),Y=sy(p[1]);i?cx.lineTo(X,Y):cx.moveTo(X,Y);});cx.closePath();
+  const g=cx.createLinearGradient(sx(0.15),0,sx(0.62),0);g.addColorStop(0,"rgba(90,130,255,.09)");g.addColorStop(.5,"rgba(95,255,120,.09)");g.addColorStop(1,"rgba(255,95,95,.09)");
+  cx.fillStyle=g;cx.fill();cx.strokeStyle="#333a4560";cx.lineWidth=1;cx.stroke();cx.restore();
+  cx.strokeStyle="#1a1e25";cx.beginPath();cx.moveTo(PAD,sy(0));cx.lineTo(sx(0.75),sy(0));cx.moveTo(sx(0),CH-PAD);cx.lineTo(sx(0),PAD);cx.stroke();
+  // selected bulb gamut / point
+  cx.strokeStyle="#4a5262";cx.lineWidth=1.5;
+  if(BULB.caps.rgb){cx.beginPath();[0,1,2,0].forEach((k,i)=>{const P=BULB.tri[k],X=sx(P[0]),Y=sy(P[1]);i?cx.lineTo(X,Y):cx.moveTo(X,Y);});cx.stroke();}
+  BULB.chan.forEach(k=>{const ch=BULB.CH[k];cx.fillStyle=ch.col;cx.beginPath();cx.arc(sx(ch.xy[0]),sy(ch.xy[1]),3.5,0,7);cx.fill();
+    cx.fillStyle="#7c8492";cx.font="11px ui-monospace";cx.fillText(k,sx(ch.xy[0])+6,sy(ch.xy[1])+3);});
+  if(!res.off){const oX=sx(res.xy[0]),oY=sy(res.xy[1]),tX=sx(TARGET[0]),tY=sy(TARGET[1]);
+    if(res.drift>0.004){cx.strokeStyle="#7aa2ffaa";cx.setLineDash([2,3]);cx.beginPath();cx.moveTo(tX,tY);cx.lineTo(oX,oY);cx.stroke();cx.setLineDash([]);}
+    cx.fillStyle="#e8eaef";cx.beginPath();cx.arc(oX,oY,5.5,0,7);cx.fill();cx.strokeStyle="#000";cx.lineWidth=2;cx.stroke();}
+  const tX=sx(TARGET[0]),tY=sy(TARGET[1]);cx.strokeStyle="#fff";cx.lineWidth=1.5;cx.beginPath();cx.arc(tX,tY,7,0,7);cx.stroke();
+  cx.beginPath();cx.moveTo(tX-10,tY);cx.lineTo(tX+10,tY);cx.moveTo(tX,tY-10);cx.lineTo(tX,tY+10);cx.stroke();}
+let dragging=false;
+function setFromEvent(e){const r=cie.getBoundingClientRect();TARGET_XY=clampTri([ix((e.clientX-r.left)*CW/r.width),iy((e.clientY-r.top)*CH/r.height)],REF.tri);TARGET=TARGET_XY;render();}
+cie.addEventListener("pointerdown",e=>{if(animOn)return;dragging=true;try{cie.setPointerCapture(e.pointerId);}catch(_){}setFromEvent(e);});
+cie.addEventListener("pointermove",e=>{if(dragging&&!animOn)setFromEvent(e);});
+cie.addEventListener("pointerup",()=>{dragging=false;});cie.addEventListener("pointercancel",()=>{dragging=false;});
+
+function xyzToSwatch(XYZ){let r=3.2406*XYZ[0]-1.5372*XYZ[1]-0.4986*XYZ[2],g=-0.9689*XYZ[0]+1.8758*XYZ[1]+0.0415*XYZ[2],b=0.0557*XYZ[0]-0.2040*XYZ[1]+1.0570*XYZ[2];
+  const tm=v=>{v=Math.max(0,v)*1.25;v=1-Math.exp(-v);return Math.max(0,Math.min(1,v));};r=tm(r);g=tm(g);b=tm(b);
+  const gam=v=>v<=0.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-0.055;return`rgb(${Math.round(gam(r)*255)},${Math.round(gam(g)*255)},${Math.round(gam(b)*255)})`;}
 function wlColor(l){let r=0,g=0,b=0;
   if(l<440){r=-(l-440)/60;b=1;}else if(l<490){g=(l-440)/50;b=1;}
   else if(l<510){g=1;b=-(l-510)/20;}else if(l<580){r=(l-510)/70;g=1;}
   else if(l<645){r=1;g=-(l-645)/65;}else{r=1;}
   return`rgb(${(r*255)|0},${(g*255)|0},${(b*255)|0})`;}
-
-// ---------- Lemtone code ----------
-function lemtoneCode(t,brRef,f){
-  const dx=t[0]-WHITE[0],dy=t[1]-WHITE[1],satDist=Math.hypot(dx,dy);
-  const edge=gamutEdgeAt(Math.atan2(dy,dx)),edgeDist=Math.hypot(edge[0]-WHITE[0],edge[1]-WHITE[1]);
-  const sat=edgeDist>1e-6?Math.min(1,satDist/edgeDist):0;
-  const B=brRef.toFixed(1),F=Math.round(f*100);
-  if(sat<0.05){const k=Math.round(cctOf(t)/50)*50;return`${k}K · B${B} · F${F}`;}
-  let deg=Math.round(Math.atan2(dy,dx)*180/Math.PI);if(deg<0)deg+=360;
-  return`H${String(deg).padStart(3,"0")} S${String(Math.round(sat*100)).padStart(2,"0")} · B${B} · F${F}`;
-}
-
-// ================= UI =================
-const $=id=>document.getElementById(id);
-let TARGET=PRIM[4].xy.slice();
-const br=$("br"),fi=$("fi"),anim=$("anim"),sat=$("sat"),sp=$("sp");
-
-const PRESETS=[
-  {n:"Warm 2700K",xy:PRIM[4].xy.slice(),br:2.0,fi:1},
-  {n:"Cool 6500K",xy:PRIM[3].xy.slice(),br:2.2,fi:1},
-  {n:"Monochromatic red",xy:PRIM[0].xy.slice(),br:0.6,fi:0},
-  {n:"Deep blue",xy:PRIM[2].xy.slice(),br:0.28,fi:0},
-  {n:"Pastel yellow",xy:[0.42,0.44],br:1.2,fi:0.6},
-  {n:"Sickly fluorescent",xy:[0.36,0.42],br:1.0,fi:0.1},
-];
-const pc=$("presets");
-PRESETS.forEach(p=>{const b=document.createElement("button");b.textContent=p.n;
-  b.onclick=()=>{if(anim.checked){anim.checked=false;animOn=false;cie.style.cursor="crosshair";}
-    TARGET=clampToGamut(p.xy);br.value=p.br;fi.value=p.fi;render();};pc.appendChild(b);});
-
-$("profile").innerHTML=PRIM.map((p,i)=>{
-  const nm=p.key==='C'?'6500K':p.key==='W'?'2700K':`${p.key==='R'?625:p.key==='G'?525:460} nm`;
-  return`<div class="prow" data-i="${i}"><span class="k" style="color:${p.col}">${p.key} · ${nm}</span>
-    <span class="xy"><b>${(p.maxLum/ANCHOR).toFixed(2)} ref</b> · ${p.xy[0].toFixed(3)}, ${p.xy[1].toFixed(3)}</span></div>`;
-}).join("")+`<div class="cap">Max brightness per channel (green's ceiling = 1.0 ref). Whites reach ${((Pc[1]+Pw[1])/ANCHOR).toFixed(1)}, blue only ${(PRIM[2].maxLum/ANCHOR).toFixed(2)}.</div>`;
-
-// CIE
-const cie=$("cie"),cx=cie.getContext("2d"),CW=cie.width,CH=cie.height,PAD=46;
-const XR=[0,0.75],YR=[0,0.85];
-const sx=x=>PAD+(x-XR[0])/(XR[1]-XR[0])*(CW-2*PAD);
-const sy=y=>CH-PAD-(y-YR[0])/(YR[1]-YR[0])*(CH-2*PAD);
-const ix=px=>XR[0]+(px-PAD)/(CW-2*PAD)*(XR[1]-XR[0]);
-const iy=py=>YR[0]+(CH-PAD-py)/(CH-2*PAD)*(YR[1]-YR[0]);
-const LOCUS=[];for(let l=400;l<=700;l+=2){const X=xbar(l),Y=ybar(l),Z=zbar(l),s=X+Y+Z;LOCUS.push([X/s,Y/s]);}
-function drawCIE(res){
-  cx.clearRect(0,0,CW,CH);
-  cx.save();cx.beginPath();LOCUS.forEach((p,i)=>{const X=sx(p[0]),Y=sy(p[1]);i?cx.lineTo(X,Y):cx.moveTo(X,Y);});cx.closePath();
-  const g=cx.createLinearGradient(sx(0.15),0,sx(0.62),0);
-  g.addColorStop(0,"rgba(90,130,255,.09)");g.addColorStop(.5,"rgba(95,255,120,.09)");g.addColorStop(1,"rgba(255,95,95,.09)");
-  cx.fillStyle=g;cx.fill();cx.strokeStyle="#333a4560";cx.lineWidth=1;cx.stroke();cx.restore();
-  cx.strokeStyle="#1a1e25";cx.beginPath();cx.moveTo(PAD,sy(0));cx.lineTo(sx(0.75),sy(0));cx.moveTo(sx(0),CH-PAD);cx.lineTo(sx(0),PAD);cx.stroke();
-  cx.fillStyle="#4c525d";cx.font="11px ui-monospace,monospace";cx.fillText("x",CW-PAD+8,sy(0)+4);cx.fillText("y",sx(0)-4,PAD-8);
-  cx.strokeStyle="#3d4450";cx.lineWidth=1.5;cx.beginPath();
-  [0,1,2,0].forEach((k,i)=>{const P=PRIM[k].xy,X=sx(P[0]),Y=sy(P[1]);i?cx.lineTo(X,Y):cx.moveTo(X,Y);});cx.stroke();
-  cx.strokeStyle="#c9d4e680";cx.setLineDash([4,4]);cx.beginPath();
-  cx.moveTo(sx(Cxy[0]),sy(Cxy[1]));cx.lineTo(sx(Wxy[0]),sy(Wxy[1]));cx.stroke();cx.setLineDash([]);
-  PRIM.forEach(p=>{cx.fillStyle=p.col;cx.beginPath();cx.arc(sx(p.xy[0]),sy(p.xy[1]),3.5,0,7);cx.fill();
-    cx.fillStyle="#7c8492";cx.fillText(p.key,sx(p.xy[0])+6,sy(p.xy[1])+3);});
-  const oX=sx(res.xy[0]),oY=sy(res.xy[1]),tX=sx(TARGET[0]),tY=sy(TARGET[1]);
-  if(res.drift>0.004){cx.strokeStyle="#ffffff70";cx.setLineDash([2,3]);cx.beginPath();cx.moveTo(tX,tY);cx.lineTo(oX,oY);cx.stroke();cx.setLineDash([]);}
-  cx.fillStyle="#e8eaef";cx.beginPath();cx.arc(oX,oY,5.5,0,7);cx.fill();cx.strokeStyle="#000";cx.lineWidth=2;cx.stroke();
-  cx.strokeStyle="#fff";cx.lineWidth=1.5;cx.beginPath();cx.arc(tX,tY,7,0,7);cx.stroke();
-  cx.beginPath();cx.moveTo(tX-10,tY);cx.lineTo(tX+10,tY);cx.moveTo(tX,tY-10);cx.lineTo(tX,tY+10);cx.stroke();
-}
-let dragging=false;
-function setFromEvent(e){const r=cie.getBoundingClientRect();
-  TARGET=clampToGamut([ix((e.clientX-r.left)*CW/r.width),iy((e.clientY-r.top)*CH/r.height)]);render();}
-cie.addEventListener("pointerdown",e=>{if(animOn)return;dragging=true;try{cie.setPointerCapture(e.pointerId);}catch(_){}setFromEvent(e);});
-cie.addEventListener("pointermove",e=>{if(dragging&&!animOn)setFromEvent(e);});
-cie.addEventListener("pointerup",()=>{dragging=false;});
-cie.addEventListener("pointercancel",()=>{dragging=false;});
-
-function drawSpec(spd,idealCCT){
-  const cv=$("spec"),g=cv.getContext("2d"),W=cv.width,H=cv.height;g.clearRect(0,0,W,H);
+function drawSpec(spd,idealCCT){const cv=$("spec"),g=cv.getContext("2d"),W=cv.width,H=cv.height;g.clearRect(0,0,W,H);
   const mx=Math.max(...spd,1e-6);
   for(let i=0;i<N;i++){g.fillStyle=wlColor(LAM[i]);g.globalAlpha=.20;g.fillRect(i/N*W,H-7,W/N+1,7);}g.globalAlpha=1;
   const py=i=>H-7-(spd[i]/mx)*(H-14);
-  // fill: anchored to the baseline with vertical left/right edges
-  g.beginPath();g.moveTo(0,H-7);
-  for(let i=0;i<N;i++) g.lineTo(i/(N-1)*W,py(i));
-  g.lineTo(W,H-7);g.closePath();g.fillStyle="#e8eaef22";g.fill();
-  // stroke: the curve only
-  g.beginPath();
-  for(let i=0;i<N;i++){const x=i/(N-1)*W,y=py(i);i?g.lineTo(x,y):g.moveTo(x,y);}
-  g.strokeStyle="#e8eaef";g.lineWidth=1.5;g.stroke();
-  if(idealCCT){const ref=planckSPD(Math.min(9000,Math.max(1800,idealCCT))),rmx=Math.max(...ref);
+  g.beginPath();g.moveTo(0,H-7);for(let i=0;i<N;i++)g.lineTo(i/(N-1)*W,py(i));g.lineTo(W,H-7);g.closePath();g.fillStyle="#e8eaef22";g.fill();
+  g.beginPath();for(let i=0;i<N;i++){const x=i/(N-1)*W,y=py(i);i?g.lineTo(x,y):g.moveTo(x,y);}g.strokeStyle="#e8eaef";g.lineWidth=1.5;g.stroke();
+  if(idealCCT&&isFinite(idealCCT)){const ref=planckSPD(Math.min(9000,Math.max(1800,idealCCT))),rmx=Math.max(...ref);
     g.beginPath();for(let i=0;i<N;i++){const x=i/(N-1)*W,y=H-7-(ref[i]/rmx)*(H-14);i?g.lineTo(x,y):g.moveTo(x,y);}
-    g.strokeStyle="#8b919c";g.setLineDash([5,4]);g.lineWidth=1.1;g.stroke();g.setLineDash([]);}
-}
+    g.strokeStyle="#8b919c";g.setLineDash([5,4]);g.lineWidth=1.1;g.stroke();g.setLineDash([]);}}
+
+function lemtoneCode(t,brRef,f){const dx=t[0]-WHITE[0],dy=t[1]-WHITE[1],satDist=Math.hypot(dx,dy);
+  const edge=gamutEdgeAt(Math.atan2(dy,dx),REF.tri),edgeDist=Math.hypot(edge[0]-WHITE[0],edge[1]-WHITE[1]);
+  const sat=edgeDist>1e-6?Math.min(1,satDist/edgeDist):0;const B=brRef.toFixed(1),F=Math.round(f*100);
+  if(sat<0.05){const k=Math.round(cctOf(t)/50)*50;return`${k}K · B${B} · F${F}`;}
+  let deg=Math.round(Math.atan2(dy,dx)*180/Math.PI);if(deg<0)deg+=360;
+  return`H${String(deg).padStart(3,"0")} S${String(Math.round(sat*100)).padStart(2,"0")} · B${B} · F${F}`;}
 
 function render(){
-  const brRef=parseFloat(br.value), Yreq=brRef*ANCHOR, f=parseFloat(fi.value);
-  $("brVal").textContent=brRef.toFixed(2);
-  $("fiVal").textContent=f.toFixed(2);
-  let res; try{res=solve(TARGET,Yreq,f);}catch(e){res=finalize({r:0,g:0,b:0,c:0,w:0},Yreq,"err");}
+  const brRef=parseFloat($("br").value), Lreq=brRef*ANCHOR, f=parseFloat($("fi").value);
+  $("brVal").textContent=brRef.toFixed(2);$("fiVal").textContent=f.toFixed(2);
+  let res;try{res=solve(BULB,TARGET,Lreq,f);}catch(e){res=offResult(0);}
 
-  $("sw").style.background=xyzToSwatch(res.XYZ);
   $("code").textContent=lemtoneCode(TARGET,brRef,f);
-  const ach=res.achievedY/ANCHOR, req=res.requestedY/ANCHOR, ceil=maxLumAt(TARGET).Y/ANCHOR;
-  $("chipmeta").textContent=`${ach.toFixed(2)} ref  ·  ${isFinite(res.cct)?Math.round(res.cct)+" K":"—"}  ·  R${res.rendering.toFixed(0)}`;
+  const ach=res.achievedY/ANCHOR, req=res.requestedY/ANCHOR, ceil=maxProduce(deviceProject(TARGET,BULB).p,BULB).Y/ANCHOR;
+  $("offlbl").hidden=!res.off;
+  $("sw").style.background=res.off?"#0a0b0d":xyzToSwatch(res.XYZ);
+  $("chipmeta").textContent=res.off?"— dark —":`${ach.toFixed(2)} ref  ·  ${isFinite(res.cct)?Math.round(res.cct)+" K":"—"}  ·  R${res.natural.toFixed(0)}`;
 
   const dut=res.duties;
-  $("bars").innerHTML=PRIM.map((p,i)=>{const v=[dut.r,dut.g,dut.b,dut.c,dut.w][i];
-    return`<div class="bar"><span class="k" style="color:${p.col}">${p.key}</span>
-      <div class="track"><div class="fill" style="width:${(v*100).toFixed(1)}%;background:${p.col}"></div></div>
+  $("bars").innerHTML=BULB.chan.map(k=>{const v=dut[k]||0;const ch=BULB.CH[k];
+    return`<div class="bar"><span class="k" style="color:${ch.col}">${k}</span>
+      <div class="track"><div class="fill" style="width:${(v*100).toFixed(1)}%;background:${ch.col}"></div></div>
       <b>${(v*100).toFixed(0)}</b></div>`;}).join("");
 
   drawSpec(res.spd,res.cct); drawCIE(res);
 
-  const short=ach<req-0.005;
+  const short=!res.off&&ach<req-0.005;
   $("metrics").innerHTML=`
     <div class="metric"><div class="l">Requested</div><div class="v">${req.toFixed(2)}<small> ref</small></div></div>
-    <div class="metric"><div class="l">Achieved</div><div class="v ${short?'warn':'good'}">${ach.toFixed(2)}<small> ref${short?` · ${Math.round(ach/req*100)}%`:''}</small></div></div>
+    <div class="metric"><div class="l">Achieved</div><div class="v ${res.off?'warn':short?'warn':'good'}">${res.off?'0.00':ach.toFixed(2)}<small> ref${short&&!res.off?` · ${Math.round(ach/req*100)}%`:''}</small></div></div>
     <div class="metric"><div class="l">Hue ceiling</div><div class="v">${ceil.toFixed(2)}<small> ref</small></div></div>
     <div class="metric"><div class="l">Drift Δ</div><div class="v ${res.drift>0.02?'warn':''}">${res.drift.toFixed(3)}</div></div>
     <div class="metric"><div class="l">CCT</div><div class="v">${isFinite(res.cct)?Math.round(res.cct)+" K":"—"}</div></div>
-    <div class="metric"><div class="l">Rendering</div><div class="v">${res.rendering.toFixed(0)}<small>/100</small></div></div>`;
+    <div class="metric"><div class="l">Rendering</div><div class="v">${res.off?'—':res.natural.toFixed(0)}</div></div>`;
 
+  const st=$("status");st.classList.toggle("dark",res.off);
   const fword=f<0.2?"narrow-band":f>0.8?"broadband":"mixed";
   let t;
-  if(res.mode==="hold") t=`Exact color at full brightness · <b>${fword}</b> spectrum.`;
-  else if(res.mode==="drift") t=`This hue peaks at <b>${ceil.toFixed(2)} ref</b>; held ${req.toFixed(2)} by desaturating <b>Δ${res.drift.toFixed(3)}</b> toward white.`;
-  else t=`Past the gamut ceiling — clamped at its brightest, <b>${ach.toFixed(2)} ref</b>.`;
-  $("status").innerHTML=t;
+  if(res.off) t=`<b>Dark.</b> ${BULB.name} can't make this hue without it reading as a different color, so hue-aware keeps it off (nearest reachable is Δ${res.drift.toFixed(3)} away).`;
+  else if(!BULB.caps.rgb) t=res.drift<0.004?`${BULB.name}'s single emitter <b>is</b> this color, at full brightness.`:`${BULB.name} is a single fixed emitter — its one color renders <b>Δ${res.drift.toFixed(3)}</b> from target${short?`, capped at ${ach.toFixed(2)} ref`:''}.`;
+  else if(res.mode==="hold") t=`Exact color at full brightness · <b>${fword}</b> spectrum.`;
+  else if(res.mode==="drift") t=`Past this hue's ceiling (${ceil.toFixed(2)} ref) — desaturated <b>Δ${res.drift.toFixed(3)}</b> toward white to stay bright.`;
+  else t=`Beyond the gamut — clamped at its brightest, <b>${ach.toFixed(2)} ref</b>.`;
+  st.innerHTML=t;
 }
 
 // hue-cycle animation
 let animOn=false, hue=0, lastT=0;
 function animTick(now){if(!animOn)return;
   const dt=Math.min(0.05,(now-(lastT||now))/1000);lastT=now;
-  hue+=dt*(parseFloat(sp.value)*Math.PI/180);if(hue>Math.PI*2)hue-=Math.PI*2;
-  TARGET=lerpTo(WHITE,gamutEdgeAt(hue),parseFloat(sat.value));render();requestAnimationFrame(animTick);}
-anim.onchange=()=>{animOn=anim.checked;cie.style.cursor=animOn?"default":"crosshair";
+  hue+=dt*(parseFloat($("sp").value)*Math.PI/180);if(hue>Math.PI*2)hue-=Math.PI*2;
+  TARGET_XY=lerpTo(WHITE,gamutEdgeAt(hue,REF.tri),parseFloat($("sat").value));TARGET=TARGET_XY;
+  render();requestAnimationFrame(animTick);}
+$("anim").onchange=()=>{animOn=$("anim").checked;cie.style.cursor=animOn?"default":"crosshair";
   if(animOn){lastT=0;requestAnimationFrame(animTick);}};
-sat.oninput=()=>{$("satVal").textContent=parseFloat(sat.value).toFixed(2);};
-sp.oninput=()=>{$("spVal").textContent=sp.value;};
+$("sat").oninput=()=>{$("satVal").textContent=parseFloat($("sat").value).toFixed(2);};
+$("sp").oninput=()=>{$("spVal").textContent=$("sp").value;};
 
-function selectPrimary(i){
-  if(anim.checked){anim.checked=false;animOn=false;cie.style.cursor="crosshair";}
-  TARGET=PRIM[i].xy.slice();
-  fi.value=i>=3?1:0;
-  br.value=Math.max(0.05,Math.floor((PRIM[i].maxLum/ANCHOR)/0.01)*0.01-0.01);
-  render();
-}
-document.querySelectorAll(".prow").forEach(el=>el.addEventListener("click",()=>selectPrimary(+el.dataset.i)));
-
-br.oninput=render; fi.oninput=render;
-$("satVal").textContent=parseFloat(sat.value).toFixed(2);
-$("spVal").textContent=sp.value;
+$("br").oninput=render;$("fi").oninput=render;
+$("satVal").textContent=parseFloat($("sat").value).toFixed(2);
+$("spVal").textContent=$("sp").value;
+buildProfile();
 render();
 </script>
 </body>
