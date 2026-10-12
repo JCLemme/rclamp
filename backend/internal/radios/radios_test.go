@@ -94,3 +94,36 @@ func TestLoadRejectsLightOnTwoStations(t *testing.T) {
 		t.Fatal("want duplicate-light error")
 	}
 }
+
+func TestLoadBuildsRelayBindings(t *testing.T) {
+	p := writeConfig(t, `{"stations": [
+	  {"name": "a", "bulbs": [{"light": 1, "id": 1}], "relays": [{"light": 64, "id": 64}]}
+	]}`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := c.BuildStations()
+	if len(st[0].Relays) != 1 || st[0].Relays[0].Light != "64" || st[0].Relays[0].ID != 64 {
+		t.Fatalf("relay bindings wrong: %+v", st[0].Relays)
+	}
+}
+
+func TestLoadRejectsBulbAndRelaySharingAnID(t *testing.T) {
+	p := writeConfig(t, `{"stations": [
+	  {"name": "a", "bulbs": [{"light": 1, "id": 5}], "relays": [{"light": 64, "id": 5}]}
+	]}`)
+	if _, err := Load(p); err == nil {
+		t.Fatal("want shared-id error")
+	}
+}
+
+func TestLoadRejectsLightBoundAsBulbAndRelay(t *testing.T) {
+	p := writeConfig(t, `{"stations": [
+	  {"name": "a", "bulbs": [{"light": 1, "id": 1}]},
+	  {"name": "b", "relays": [{"light": 1, "id": 64}]}
+	]}`)
+	if _, err := Load(p); err == nil {
+		t.Fatal("want duplicate-light error")
+	}
+}

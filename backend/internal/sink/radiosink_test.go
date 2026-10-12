@@ -55,3 +55,16 @@ func TestMapColdToCW(t *testing.T) {
 		t.Fatalf("cold should map to CW: %+v", c)
 	}
 }
+
+func TestMapRelaysThreshold(t *testing.T) {
+	st := &state.State{Lights: []state.LightState{
+		{ID: 64, Channels: map[string]uint8{"brightness": 128}},
+		{ID: 65, Channels: map[string]uint8{"brightness": 127}},
+		{ID: 1, Channels: map[string]uint8{"warm": 255}}, // no brightness: not a relay
+		{ID: 300, Channels: map[string]uint8{"brightness": 255}},
+	}}
+	got := mapRelays(st)
+	if len(got) != 2 || !got["64"] || got["65"] {
+		t.Fatalf("relays = %v, want 64 on, 65 off, nothing else", got)
+	}
+}

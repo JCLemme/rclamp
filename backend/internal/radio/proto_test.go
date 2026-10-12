@@ -81,6 +81,22 @@ func TestBuildReboot(t *testing.T) {
 	}
 }
 
+func TestBuildRelaysUpdate(t *testing.T) {
+	got := BuildRelaysUpdate([]uint8{0, 9, 64, 255})
+	want := make([]byte, 33)
+	want[0] = 0x40  // tag
+	want[1] = 0x01  // id 0  -> byte 0, bit 0
+	want[2] = 0x02  // id 9  -> byte 1, bit 1
+	want[9] = 0x01  // id 64 -> byte 8, bit 0
+	want[32] = 0x80 // id 255 -> byte 31, bit 7
+	if !bytes.Equal(got, want) {
+		t.Errorf("got % x, want % x", got, want)
+	}
+	if empty := BuildRelaysUpdate(nil); len(empty) != 33 || empty[0] != 0x40 || !bytes.Equal(empty[1:], make([]byte, 32)) {
+		t.Errorf("all-off packet = % x", empty)
+	}
+}
+
 func TestBuildLightUpdateLegacy(t *testing.T) {
 	got := BuildLightUpdate(nil, 1, 7) // legacy DFU trigger for bulb 7
 	want := []byte{0x01, 1, 7, 0}

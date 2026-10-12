@@ -122,3 +122,40 @@ func checkBurst(t *testing.T, writes []writeRec, want int, maxSpan time.Duration
 		t.Fatalf("burst span %v exceeds %v (sleeped past the last slot?)", span, maxSpan)
 	}
 }
+
+// TestWorkerSendsRelayFrame pins that a station with relays appends exactly one
+// RelaysUpdate frame per wake after its bulb frames (2 bulbs -> 1 bulb packet).
+func TestWorkerSendsRelayFrame(t *testing.T) {
+	st := &Station{
+		Name:   "t",
+		Bulbs:  []BulbBinding{{Light: "1", ID: 1}, {Light: "2", ID: 2}},
+		Relays: []RelayBinding{{Light: "64", ID: 64}},
+		Pacing: PacingConfig{HoldRefresh: time.Hour},
+	}
+	o := New([]*Station{st})
+
+	fw := &recClockWriter{}
+	d := radio.NewDevice(fw)
+	st.dev.Store(d)
+	defer func() {
+		d.Close()
+		st.dev.Store(nil)
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go st.worker(ctx, o)
+
+	o.SetRelays(map[LightID]bool{"64": true})
+	deadline := time.Now().Add(2 * time.Second)
+	for fw.count() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("burst stalled at %d writes, want 2 (bulbs + relays)", fw.count())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := fw.count(); n != 2 {
+		t.Fatalf("writes = %d, want 2 (one bulb packet + one RelaysUpdate)", n)
+	}
+}
