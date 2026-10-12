@@ -1,5 +1,5 @@
 // Package sink defines the scene pipelines' leaves (§9): the log sink, the
-// websocket state stream, and the transmitter stub.
+// websocket state stream, and the radio sink.
 package sink
 
 import (
@@ -17,11 +17,6 @@ type Sink interface {
 	Name() string
 }
 
-// Transmitter maps the logical state onto physical commands. The transport
-// encoding is unknown, so it is a stub seam a real driver fills later (§9).
-type Transmitter interface {
-	Write(ctx context.Context, msg []byte) error
-}
-
-// Req relays (brightness)*>=128 -> on.
+// OnThreshold is the relay cut: a relay light is on when its `brightness`
+// channel is >= OnThreshold (see RadioSink / mapRelays).
 const OnThreshold = 128

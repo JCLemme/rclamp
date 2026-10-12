@@ -1,6 +1,6 @@
 // Package radios loads the deployment radio configuration (radios.json): the
-// per-base RF defaults/overrides, discovery globs, and the light->bulb binding
-// table. It is boot-load-once, like lights.json — radios are static
+// per-base RF defaults/overrides, discovery globs, and the light->bulb and
+// light->relay binding tables. It is boot-load-once, like lights.json — radios are static
 // infrastructure (§9 of the RFC).
 package radios
 
@@ -28,7 +28,8 @@ type Defaults struct {
 }
 
 // Binding maps one logical light (its integer id from lights.json) to an
-// on-air bulb id on the owning base. A bulb belongs to exactly one base.
+// on-air device id on the owning base. A device belongs to exactly one base.
+// Bulbs and relays share one 0..255 on-air id space per base.
 type Binding struct {
 	Light int   `json:"light"`
 	ID    uint8 `json:"id"`
@@ -44,8 +45,9 @@ type Station struct {
 	Bandwidth *uint8  `json:"bandwidth,omitempty"`
 	TxPower   *uint8  `json:"tx_power,omitempty"`
 
-	Globs []string  `json:"globs,omitempty"` // extra serial globs to scan
-	Bulbs []Binding `json:"bulbs"`
+	Globs  []string  `json:"globs,omitempty"` // extra serial globs to scan
+	Bulbs  []Binding `json:"bulbs"`
+	Relays []Binding `json:"relays,omitempty"` // relay devices (0x40 RelaysUpdate)
 }
 
 // Config is the top-level radios.json document.
@@ -85,11 +87,22 @@ func (c *Config) validate() error {
 				return fmt.Errorf("station %q: unknown rate %q", s.Name, *s.Rate)
 			}
 		}
-		for _, b := range s.Bulbs {
-			if lightSeen[b.Light] {
-				return fmt.Errorf("light %d bound on more than one station", b.Light)
+		idSeen := map[uint8]string{}
+		for _, list := range []struct {
+			kind  string
+			binds []Binding
+		}{{"bulb", s.Bulbs}, {"relay", s.Relays}} {
+			for _, b := range list.binds {
+				if lightSeen[b.Light] {
+					return fmt.Errorf("light %d bound more than once", b.Light)
+				}
+				lightSeen[b.Light] = true
+				if other, dup := idSeen[b.ID]; dup {
+					return fmt.Errorf("station %q: on-air id %d used by a %s and a %s",
+						s.Name, b.ID, other, list.kind)
+				}
+				idSeen[b.ID] = list.kind
 			}
-			lightSeen[b.Light] = true
 		}
 	}
 	if c.Default.Rate != nil {
@@ -139,6 +152,12 @@ func (c *Config) BuildStations() []*broadcast.Station {
 		}
 		for _, bind := range s.Bulbs {
 			b.Bulbs = append(b.Bulbs, broadcast.BulbBinding{
+				Light: broadcast.LightID(strconv.Itoa(bind.Light)),
+				ID:    bind.ID,
+			})
+		}
+		for _, bind := range s.Relays {
+			b.Relays = append(b.Relays, broadcast.RelayBinding{
 				Light: broadcast.LightID(strconv.Itoa(bind.Light)),
 				ID:    bind.ID,
 			})

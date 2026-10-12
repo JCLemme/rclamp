@@ -49,6 +49,7 @@ const (
 	tagPreciseLightUpdate = 0x02
 	tagLightUpdateV2      = 0x03
 	tagBulbCommand        = 0x04
+	tagRelaysUpdate       = 0x40 // relay devices: desired relay state, bitfield over all ids
 )
 
 // BulbCommand cmd codes.
@@ -140,6 +141,20 @@ func BuildSetConfig(seq uint32, start, bounds uint8, key uint16, value []byte) (
 	data = append(data, byte(len(value)))
 	data = append(data, value...)
 	return BuildBulbCommand(seq, start, bounds, bulbCmdSetConfig, data), nil
+}
+
+// BuildRelaysUpdate builds the 0x40 RelaysUpdate for relay devices: tag, then a
+// 32-byte bitfield over the whole (shared bulb/relay) id space. Bit N — byte
+// N/8, bit N%8, LSB-first — is the desired relay state of device id N; ids not
+// in `on` are off. It is pure state with no seq: relays fall back to their
+// default after ~15 s without one, so it must be rebroadcast continuously.
+func BuildRelaysUpdate(on []uint8) []byte {
+	b := make([]byte, 33)
+	b[0] = tagRelaysUpdate
+	for _, id := range on {
+		b[1+id/8] |= 1 << (id % 8)
+	}
+	return b
 }
 
 // BuildReboot builds a BulbCommand telling the addressed bulbs to reboot

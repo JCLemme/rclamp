@@ -25,6 +25,26 @@ func TestSetLightsAndSnapshot(t *testing.T) {
 	}
 }
 
+func TestSetRelaysAndSnapshot(t *testing.T) {
+	st := &Station{Name: "a", Relays: []RelayBinding{{Light: "64", ID: 64}, {Light: "65", ID: 65}, {Light: "66", ID: 66}}}
+	o := New([]*Station{st})
+	o.SetRelays(map[LightID]bool{"64": true, "65": false, "66": true, "99": true}) // 99: unbound, ignored
+	on := o.snapshotRelays(st.Relays)
+	if len(on) != 2 || on[0] != 64 || on[1] != 66 {
+		t.Fatalf("on = %v, want [64 66]", on)
+	}
+}
+
+func TestRelayLightsAreCommandable(t *testing.T) {
+	// Relays share the BulbCommand path (SetConfig/Reboot): a relay-bound light
+	// must resolve to its station, so the error is "not connected", not "unknown".
+	o := New([]*Station{{Name: "a", Relays: []RelayBinding{{Light: "64", ID: 64}}}})
+	err := o.command("64", 1, func(uint32, uint8) ([]byte, error) { return nil, nil })
+	if !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("err = %v, want ErrNotConnected", err)
+	}
+}
+
 func TestStationLookup(t *testing.T) {
 	a := &Station{Name: "a"}
 	b := &Station{Name: "b"}

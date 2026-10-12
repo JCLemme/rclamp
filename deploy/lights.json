@@ -10,6 +10,22 @@
         "cold": 8,
         "warm": 8
       }
+    },
+    {
+      "name": "4x1",
+      "channels": {
+        "red": 8,
+        "green": 8,
+        "blue": 8,
+        "cold": 8,
+        "warm": 8
+      }
+    },
+    {
+      "name": "relay",
+      "channels": {
+        "brightness": 8
+      }
     }
   ],
   "lights": [
@@ -340,6 +356,366 @@
     {
       "id": 55,
       "type": "br30",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 56,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 57,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 58,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 59,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 60,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 61,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 62,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 63,
+      "type": "4x1",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 64,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 65,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 66,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 67,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 68,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 69,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 70,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 71,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 72,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 73,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 74,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 75,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 76,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 77,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 78,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 79,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 80,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 81,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 82,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 83,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 84,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 85,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 86,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 87,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 88,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 89,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 90,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 91,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 92,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 93,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 94,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 95,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 96,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 97,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 98,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 99,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 100,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 101,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 102,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 103,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 104,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 105,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 106,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 107,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 108,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 109,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 110,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 111,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 112,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 113,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 114,
+      "type": "relay",
+      "tags": [],
+      "coords": ""
+    },
+    {
+      "id": 115,
+      "type": "relay",
       "tags": [],
       "coords": ""
     }

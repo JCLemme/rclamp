@@ -94,13 +94,12 @@ func run(args []string) error {
 	// dump is a dry-run diagnostic only — live mode already serves the same
 	// states on demand over WS, and a 100 Hz dump into journald would cost
 	// real hot-path work for nothing. Dry-run builds no radio implementation
-	// (§6.4, §10); LogTransmitter prints the colour bytes instead.
+	// (§6.4, §10).
 	wsSink := sink.NewWebSocketSink(mgr.Layout(), logger)
 	mgr.RegisterSink(wsSink)
 	var orch *broadcast.Broadcaster
 	if *dryRun {
 		mgr.RegisterSink(sink.NewLogSink(os.Stdout))
-		mgr.RegisterSink(sink.NewTransmitterSink(&sink.LogTransmitter{W: os.Stdout}, logger))
 	} else {
 		rcfg, err := radios.Load(*radiosPath)
 		if err != nil {

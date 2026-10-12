@@ -42,6 +42,13 @@ type BulbBinding struct {
 	ID    uint8
 }
 
+// RelayBinding maps a logical light to its on-air relay device id (same
+// 0..255 id space as bulbs; carried as one bit of the 0x40 RelaysUpdate).
+type RelayBinding struct {
+	Light LightID
+	ID    uint8
+}
+
 // Stats is a snapshot of one broadcaster's health.
 type Stats struct {
 	Name      string
@@ -76,6 +83,7 @@ type Stats struct {
 type Station struct {
 	Name   string // memorized identity to bind to
 	Bulbs  []BulbBinding
+	Relays []RelayBinding // relay devices: one RelaysUpdate per wake covers all of them
 	Pacing PacingConfig
 
 	// Radio config, applied on (re)connect. Change at runtime via Set* methods.
@@ -306,17 +314,27 @@ func (b *Station) worker(ctx context.Context, o *Broadcaster) {
 			continue // disconnected: state stays in the table, resent on reconnect
 		}
 		entries := o.snapshot(b.currentBulbs())
+		var frames [][]byte
+		for i := 0; i < len(entries); i += radio.MaxEntriesPerPacket {
+			j := min(i+radio.MaxEntriesPerPacket, len(entries))
+			frames = append(frames, radio.BuildLightUpdateV2(entries[i:j]))
+		}
+		if len(b.Relays) > 0 {
+			// One 33-byte frame carries every relay's state. Relays fall back to
+			// their default after ~15 s of silence, so it rides every wake
+			// (including HoldRefresh wakes) like the bulb frames.
+			frames = append(frames, radio.BuildRelaysUpdate(o.snapshotRelays(b.Relays)))
+		}
 
 		burstStart := time.Now()
 		k := 0
-		for i := 0; i < len(entries); i += radio.MaxEntriesPerPacket {
-			j := min(i+radio.MaxEntriesPerPacket, len(entries))
-			if err := d.Send(radio.BuildLightUpdateV2(entries[i:j]), 1); err != nil {
+		for i, f := range frames {
+			if err := d.Send(f, 1); err != nil {
 				b.triggerReconnect()
 				break
 			}
 			k++
-			if i+radio.MaxEntriesPerPacket >= len(entries) {
+			if i == len(frames)-1 {
 				break // last slot of the window: let the next wake re-anchor
 			}
 			slot := burstStart.Add(time.Duration(k) * interval)

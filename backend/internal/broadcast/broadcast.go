@@ -35,11 +35,12 @@ type Color = radio.Color
 type Broadcaster struct {
 	mu      sync.RWMutex
 	colors  map[LightID]Color
+	relays  map[LightID]bool // desired relay state of relay-bound lights
 	version uint64
 
 	bcs   []*Station
-	index map[LightID]*Station // light -> owning broadcaster
-	idx2  map[LightID]uint8    // light -> on-air bulb id
+	index map[LightID]*Station // light -> owning broadcaster (bulbs and relays)
+	idx2  map[LightID]uint8    // light -> on-air device id
 
 	// seq numbers BulbCommands: bulbs only act on a seq higher than any seen
 	// since their power-on. Seeded from wall-clock seconds so a restarted host
@@ -58,6 +59,7 @@ type Broadcaster struct {
 func New(bcs []*Station) *Broadcaster {
 	o := &Broadcaster{
 		colors: map[LightID]Color{},
+		relays: map[LightID]bool{},
 		bcs:    bcs,
 		index:  map[LightID]*Station{},
 		idx2:   map[LightID]uint8{},
@@ -70,13 +72,18 @@ func New(bcs []*Station) *Broadcaster {
 	return o
 }
 
-// rebuildIndex recomputes light -> (broadcaster, bulb id) from every
-// broadcaster's current bindings. Callers hold o.mu (except New, pre-Start).
+// rebuildIndex recomputes light -> (broadcaster, device id) from every
+// broadcaster's current bulb and relay bindings, so BulbCommands (SetConfig,
+// Reboot) reach relays too. Callers hold o.mu (except New, pre-Start).
 func (o *Broadcaster) rebuildIndex() {
 	idx := make(map[LightID]*Station)
 	id2 := make(map[LightID]uint8)
 	for _, b := range o.bcs {
 		for _, bind := range b.currentBulbs() {
+			idx[bind.Light] = b
+			id2[bind.Light] = bind.ID
+		}
+		for _, bind := range b.Relays {
 			idx[bind.Light] = b
 			id2[bind.Light] = bind.ID
 		}
@@ -117,6 +124,36 @@ func (o *Broadcaster) SetLights(updates map[LightID]Color) {
 		default:
 		}
 	}
+}
+
+// SetRelays overwrites the desired relay state of each named relay light.
+// Non-blocking, latest-wins, like SetLights.
+func (o *Broadcaster) SetRelays(updates map[LightID]bool) {
+	o.mu.Lock()
+	for id, on := range updates {
+		o.relays[id] = on
+	}
+	o.version++
+	o.mu.Unlock()
+	for _, b := range o.bcs {
+		select {
+		case b.notify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// snapshotRelays returns the on-air ids of the given relays that are on.
+func (o *Broadcaster) snapshotRelays(relays []RelayBinding) []uint8 {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	var on []uint8
+	for _, r := range relays {
+		if o.relays[r.Light] {
+			on = append(on, r.ID)
+		}
+	}
+	return on
 }
 
 func (o *Broadcaster) snapshot(bulbs []BulbBinding) []radio.Entry {
