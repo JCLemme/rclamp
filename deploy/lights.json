@@ -28,276 +28,968 @@
       }
     }
   ],
+  "rails": [
+    {
+      "id": "r-cp0kvd",
+      "floor": 4,
+      "from": {
+        "mm_x": 26738,
+        "mm_y": 10512
+      },
+      "to": {
+        "mm_x": 26738,
+        "mm_y": 7933
+      }
+    },
+    {
+      "id": "r-fnxcl1",
+      "floor": 4,
+      "from": {
+        "mm_x": 24946,
+        "mm_y": 11326
+      },
+      "to": {
+        "mm_x": 24946,
+        "mm_y": 6750
+      }
+    },
+    {
+      "id": "r-6hcj43",
+      "floor": 4,
+      "from": {
+        "mm_x": 23255,
+        "mm_y": 6726
+      },
+      "to": {
+        "mm_x": 23255,
+        "mm_y": 11310
+      }
+    },
+    {
+      "id": "r-vrpim4",
+      "floor": 4,
+      "from": {
+        "mm_x": 24057,
+        "mm_y": 5931
+      },
+      "to": {
+        "mm_x": 27714,
+        "mm_y": 5931
+      }
+    },
+    {
+      "id": "r-12zbj3",
+      "floor": 4,
+      "from": {
+        "mm_x": 22812,
+        "mm_y": 5942
+      },
+      "to": {
+        "mm_x": 18548,
+        "mm_y": 5942
+      }
+    },
+    {
+      "id": "r-czi8cz",
+      "floor": 4,
+      "from": {
+        "mm_x": 19567,
+        "mm_y": 11647
+      },
+      "to": {
+        "mm_x": 19567,
+        "mm_y": 6766
+      }
+    },
+    {
+      "id": "r-pk2wuq",
+      "floor": 4,
+      "from": {
+        "mm_x": 17582,
+        "mm_y": 5940
+      },
+      "to": {
+        "mm_x": 13318,
+        "mm_y": 5940
+      }
+    },
+    {
+      "id": "r-owudxk",
+      "floor": 4,
+      "from": {
+        "mm_x": 22377,
+        "mm_y": 44
+      },
+      "to": {
+        "mm_x": 22377,
+        "mm_y": 3273
+      }
+    },
+    {
+      "id": "r-s062l8",
+      "floor": 4,
+      "from": {
+        "mm_x": 26738,
+        "mm_y": 517
+      },
+      "to": {
+        "mm_x": 26738,
+        "mm_y": 5080
+      }
+    },
+    {
+      "id": "r-e826ti",
+      "floor": 4,
+      "from": {
+        "mm_x": 25092,
+        "mm_y": 5080
+      },
+      "to": {
+        "mm_x": 25092,
+        "mm_y": 514
+      }
+    },
+    {
+      "id": "r-0xg217",
+      "floor": 4,
+      "from": {
+        "mm_x": 16504,
+        "mm_y": 6685
+      },
+      "to": {
+        "mm_x": 16504,
+        "mm_y": 11568
+      }
+    },
+    {
+      "id": "r-0fg3ks",
+      "floor": 4,
+      "from": {
+        "mm_x": 12884,
+        "mm_y": 11580
+      },
+      "to": {
+        "mm_x": 12884,
+        "mm_y": 6691
+      }
+    },
+    {
+      "id": "r-8nj4ar",
+      "floor": 4,
+      "from": {
+        "mm_x": 9238,
+        "mm_y": 9262
+      },
+      "to": {
+        "mm_x": 9238,
+        "mm_y": 6835
+      }
+    },
+    {
+      "id": "r-uyjh1n",
+      "floor": 4,
+      "from": {
+        "mm_x": 12541,
+        "mm_y": 5938
+      },
+      "to": {
+        "mm_x": 8267,
+        "mm_y": 5938
+      }
+    },
+    {
+      "id": "r-6zrdyq",
+      "floor": 4,
+      "from": {
+        "mm_x": 9198,
+        "mm_y": 4966
+      },
+      "to": {
+        "mm_x": 9198,
+        "mm_y": 2832
+      }
+    },
+    {
+      "id": "r-7c3j2l",
+      "floor": 4,
+      "from": {
+        "mm_x": 5185,
+        "mm_y": 2468
+      },
+      "to": {
+        "mm_x": 5185,
+        "mm_y": 3582
+      }
+    },
+    {
+      "id": "r-y0chy1",
+      "floor": 4,
+      "from": {
+        "mm_x": 3450,
+        "mm_y": 5925
+      },
+      "to": {
+        "mm_x": 4976,
+        "mm_y": 5925
+      }
+    }
+  ],
   "lights": [
     {
       "id": 1,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 133
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 6859,
+        "floor": 4
+      }
     },
     {
       "id": 2,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 1193
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 7919,
+        "floor": 4
+      }
     },
     {
       "id": 3,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 2269
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 8995,
+        "floor": 4
+      }
     },
     {
       "id": 4,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 3435
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 10161,
+        "floor": 4
+      }
     },
     {
       "id": 5,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 4337
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 11063,
+        "floor": 4
+      }
     },
     {
       "id": 6,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 4467
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 6859,
+        "floor": 4
+      }
     },
     {
       "id": 7,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 3348
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 7978,
+        "floor": 4
+      }
     },
     {
       "id": 8,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 2326
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 9000,
+        "floor": 4
+      }
     },
     {
       "id": 9,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 1264
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 10062,
+        "floor": 4
+      }
     },
     {
       "id": 10,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 145
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 11181,
+        "floor": 4
+      }
     },
     {
       "id": 11,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-cp0kvd",
+        "mm_along": 548
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 9964,
+        "floor": 4
+      }
     },
     {
       "id": 12,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-cp0kvd",
+        "mm_along": 1502
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 9010,
+        "floor": 4
+      }
     },
     {
       "id": 13,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-cp0kvd",
+        "mm_along": 2490
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 8022,
+        "floor": 4
+      }
     },
     {
       "id": 14,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-vrpim4",
+        "mm_along": 2960
+      },
+      "coords": {
+        "mm_x": 27017,
+        "mm_y": 5931,
+        "floor": 4
+      }
     },
     {
       "id": 15,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-vrpim4",
+        "mm_along": 269
+      },
+      "coords": {
+        "mm_x": 24326,
+        "mm_y": 5931,
+        "floor": 4
+      }
     },
     {
       "id": 16,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-12zbj3",
+        "mm_along": 240
+      },
+      "coords": {
+        "mm_x": 22572,
+        "mm_y": 5942,
+        "floor": 4
+      }
     },
     {
       "id": 17,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-12zbj3",
+        "mm_along": 4023
+      },
+      "coords": {
+        "mm_x": 18789,
+        "mm_y": 5942,
+        "floor": 4
+      }
     },
     {
       "id": 18,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-czi8cz",
+        "mm_along": 779
+      },
+      "coords": {
+        "mm_x": 19567,
+        "mm_y": 10868,
+        "floor": 4
+      }
     },
     {
       "id": 19,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-czi8cz",
+        "mm_along": 2681
+      },
+      "coords": {
+        "mm_x": 19567,
+        "mm_y": 8966,
+        "floor": 4
+      }
     },
     {
       "id": 20,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-czi8cz",
+        "mm_along": 3729
+      },
+      "coords": {
+        "mm_x": 19567,
+        "mm_y": 7918,
+        "floor": 4
+      }
     },
     {
       "id": 21,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-pk2wuq",
+        "mm_along": 3594
+      },
+      "coords": {
+        "mm_x": 13988,
+        "mm_y": 5940,
+        "floor": 4
+      }
     },
     {
       "id": 22,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-pk2wuq",
+        "mm_along": 2145
+      },
+      "coords": {
+        "mm_x": 15437,
+        "mm_y": 5940,
+        "floor": 4
+      }
     },
     {
       "id": 23,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-pk2wuq",
+        "mm_along": 729
+      },
+      "coords": {
+        "mm_x": 16853,
+        "mm_y": 5940,
+        "floor": 4
+      }
     },
     {
       "id": 24,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-owudxk",
+        "mm_along": 2842
+      },
+      "coords": {
+        "mm_x": 22377,
+        "mm_y": 2886,
+        "floor": 4
+      }
     },
     {
       "id": 25,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-owudxk",
+        "mm_along": 1849
+      },
+      "coords": {
+        "mm_x": 22377,
+        "mm_y": 1893,
+        "floor": 4
+      }
     },
     {
       "id": 26,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-owudxk",
+        "mm_along": 855
+      },
+      "coords": {
+        "mm_x": 22377,
+        "mm_y": 899,
+        "floor": 4
+      }
     },
     {
       "id": 27,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 4350
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 4867,
+        "floor": 4
+      }
     },
     {
       "id": 28,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 1544
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 2061,
+        "floor": 4
+      }
     },
     {
       "id": 29,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 332
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 849,
+        "floor": 4
+      }
     },
     {
       "id": 30,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 4196
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 884,
+        "floor": 4
+      }
     },
     {
       "id": 31,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 2995
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 2085,
+        "floor": 4
+      }
     },
     {
       "id": 32,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 1570
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 3510,
+        "floor": 4
+      }
     },
     {
       "id": 33,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 183
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 4897,
+        "floor": 4
+      }
     },
     {
       "id": 34,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 3035
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 3552,
+        "floor": 4
+      }
     },
     {
       "id": 35,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0xg217",
+        "mm_along": 2259
+      },
+      "coords": {
+        "mm_x": 16504,
+        "mm_y": 8944,
+        "floor": 4
+      }
     },
     {
       "id": 36,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0xg217",
+        "mm_along": 4222
+      },
+      "coords": {
+        "mm_x": 16504,
+        "mm_y": 10907,
+        "floor": 4
+      }
     },
     {
       "id": 37,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0xg217",
+        "mm_along": 1206
+      },
+      "coords": {
+        "mm_x": 16504,
+        "mm_y": 7891,
+        "floor": 4
+      }
     },
     {
       "id": 38,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0fg3ks",
+        "mm_along": 3701
+      },
+      "coords": {
+        "mm_x": 12884,
+        "mm_y": 7879,
+        "floor": 4
+      }
     },
     {
       "id": 39,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0fg3ks",
+        "mm_along": 2631
+      },
+      "coords": {
+        "mm_x": 12884,
+        "mm_y": 8949,
+        "floor": 4
+      }
     },
     {
       "id": 40,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0fg3ks",
+        "mm_along": 682
+      },
+      "coords": {
+        "mm_x": 12884,
+        "mm_y": 10898,
+        "floor": 4
+      }
     },
     {
       "id": 41,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-uyjh1n",
+        "mm_along": 3309
+      },
+      "coords": {
+        "mm_x": 9232,
+        "mm_y": 5938,
+        "floor": 4
+      }
     },
     {
       "id": 42,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-uyjh1n",
+        "mm_along": 1911
+      },
+      "coords": {
+        "mm_x": 10630,
+        "mm_y": 5938,
+        "floor": 4
+      }
     },
     {
       "id": 43,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-uyjh1n",
+        "mm_along": 576
+      },
+      "coords": {
+        "mm_x": 11965,
+        "mm_y": 5938,
+        "floor": 4
+      }
     },
     {
       "id": 44,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-8nj4ar",
+        "mm_along": 260
+      },
+      "coords": {
+        "mm_x": 9238,
+        "mm_y": 9002,
+        "floor": 4
+      }
     },
     {
       "id": 45,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-8nj4ar",
+        "mm_along": 1369
+      },
+      "coords": {
+        "mm_x": 9238,
+        "mm_y": 7893,
+        "floor": 4
+      }
     },
     {
       "id": 46,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6zrdyq",
+        "mm_along": 378
+      },
+      "coords": {
+        "mm_x": 9198,
+        "mm_y": 4588,
+        "floor": 4
+      }
     },
     {
       "id": 47,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6zrdyq",
+        "mm_along": 1363
+      },
+      "coords": {
+        "mm_x": 9198,
+        "mm_y": 3603,
+        "floor": 4
+      }
     },
     {
       "id": 48,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6zrdyq",
+        "mm_along": 2093
+      },
+      "coords": {
+        "mm_x": 9198,
+        "mm_y": 2873,
+        "floor": 4
+      }
     },
     {
       "id": 49,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-7c3j2l",
+        "mm_along": 1014
+      },
+      "coords": {
+        "mm_x": 5185,
+        "mm_y": 3482,
+        "floor": 4
+      }
     },
     {
       "id": 50,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-7c3j2l",
+        "mm_along": 314
+      },
+      "coords": {
+        "mm_x": 5185,
+        "mm_y": 2782,
+        "floor": 4
+      }
     },
     {
       "id": 51,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-y0chy1",
+        "mm_along": 1376
+      },
+      "coords": {
+        "mm_x": 4826,
+        "mm_y": 5925,
+        "floor": 4
+      }
     },
     {
       "id": 52,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-y0chy1",
+        "mm_along": 771
+      },
+      "coords": {
+        "mm_x": 4221,
+        "mm_y": 5925,
+        "floor": 4
+      }
     },
     {
       "id": 53,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-y0chy1",
+        "mm_along": 125
+      },
+      "coords": {
+        "mm_x": 3575,
+        "mm_y": 5925,
+        "floor": 4
+      }
     },
     {
       "id": 54,
       "type": "br30",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-12zbj3",
+        "mm_along": 2255
+      },
+      "coords": {
+        "mm_x": 20557,
+        "mm_y": 5942,
+        "floor": 4
+      }
     },
     {
       "id": 55,
@@ -307,177 +999,460 @@
     {
       "id": 56,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 4296,
+        "mm_y": 10399,
+        "floor": 4
+      }
     },
     {
       "id": 57,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 6747,
+        "mm_y": 10399,
+        "floor": 4
+      }
     },
     {
       "id": 58,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 1490,
+        "mm_y": 8927,
+        "floor": 4
+      }
     },
     {
       "id": 59,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 1480,
+        "mm_y": 11049,
+        "floor": 4
+      }
     },
     {
       "id": 60,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 1491,
+        "mm_y": 6903,
+        "floor": 4
+      }
     },
     {
       "id": 61,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 1500,
+        "mm_y": 1116,
+        "floor": 4
+      }
     },
     {
       "id": 62,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 1500,
+        "mm_y": 2989,
+        "floor": 4
+      }
     },
     {
       "id": 63,
       "type": "4x1",
-      "tags": []
+      "tags": [],
+      "coords": {
+        "mm_x": 1497,
+        "mm_y": 4918,
+        "floor": 4
+      }
     },
     {
       "id": 64,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 616
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 7342,
+        "floor": 4
+      }
     },
     {
       "id": 65,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 1741
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 8467,
+        "floor": 4
+      }
     },
     {
       "id": 66,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 2821
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 9547,
+        "floor": 4
+      }
     },
     {
       "id": 67,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6hcj43",
+        "mm_along": 3865
+      },
+      "coords": {
+        "mm_x": 23255,
+        "mm_y": 10591,
+        "floor": 4
+      }
     },
     {
       "id": 68,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 3954
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 7372,
+        "floor": 4
+      }
     },
     {
       "id": 69,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 2851
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 8475,
+        "floor": 4
+      }
     },
     {
       "id": 70,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 1789
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 9537,
+        "floor": 4
+      }
     },
     {
       "id": 71,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-fnxcl1",
+        "mm_along": 718
+      },
+      "coords": {
+        "mm_x": 24946,
+        "mm_y": 10608,
+        "floor": 4
+      }
     },
     {
       "id": 72,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-cp0kvd",
+        "mm_along": 1043
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 9469,
+        "floor": 4
+      }
     },
     {
       "id": 73,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-cp0kvd",
+        "mm_along": 2030
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 8482,
+        "floor": 4
+      }
     },
     {
       "id": 74,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-vrpim4",
+        "mm_along": 1320
+      },
+      "coords": {
+        "mm_x": 25377,
+        "mm_y": 5931,
+        "floor": 4
+      }
     },
     {
       "id": 75,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-vrpim4",
+        "mm_along": 2126
+      },
+      "coords": {
+        "mm_x": 26183,
+        "mm_y": 5931,
+        "floor": 4
+      }
     },
     {
       "id": 76,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-vrpim4",
+        "mm_along": 3601
+      },
+      "coords": {
+        "mm_x": 27658,
+        "mm_y": 5931,
+        "floor": 4
+      }
     },
     {
       "id": 77,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-12zbj3",
+        "mm_along": 797
+      },
+      "coords": {
+        "mm_x": 22015,
+        "mm_y": 5942,
+        "floor": 4
+      }
     },
     {
       "id": 78,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-12zbj3",
+        "mm_along": 3352
+      },
+      "coords": {
+        "mm_x": 19460,
+        "mm_y": 5942,
+        "floor": 4
+      }
     },
     {
       "id": 79,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-czi8cz",
+        "mm_along": 4856
+      },
+      "coords": {
+        "mm_x": 19567,
+        "mm_y": 6791,
+        "floor": 4
+      }
     },
     {
       "id": 80,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-czi8cz",
+        "mm_along": 3204
+      },
+      "coords": {
+        "mm_x": 19567,
+        "mm_y": 8443,
+        "floor": 4
+      }
     },
     {
       "id": 81,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-pk2wuq",
+        "mm_along": 3761
+      },
+      "coords": {
+        "mm_x": 13821,
+        "mm_y": 5940,
+        "floor": 4
+      }
     },
     {
       "id": 82,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6zrdyq",
+        "mm_along": 239
+      },
+      "coords": {
+        "mm_x": 9198,
+        "mm_y": 4727,
+        "floor": 4
+      }
     },
     {
       "id": 83,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0xg217",
+        "mm_along": 2597
+      },
+      "coords": {
+        "mm_x": 16504,
+        "mm_y": 9282,
+        "floor": 4
+      }
     },
     {
       "id": 84,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0fg3ks",
+        "mm_along": 2507
+      },
+      "coords": {
+        "mm_x": 12884,
+        "mm_y": 9073,
+        "floor": 4
+      }
     },
     {
       "id": 85,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0fg3ks",
+        "mm_along": 3899
+      },
+      "coords": {
+        "mm_x": 12884,
+        "mm_y": 7681,
+        "floor": 4
+      }
     },
     {
       "id": 86,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6zrdyq",
+        "mm_along": 1654
+      },
+      "coords": {
+        "mm_x": 9198,
+        "mm_y": 3312,
+        "floor": 4
+      }
     },
     {
       "id": 87,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-6zrdyq",
+        "mm_along": 934
+      },
+      "coords": {
+        "mm_x": 9198,
+        "mm_y": 4032,
+        "floor": 4
+      }
     },
     {
       "id": 88,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-pk2wuq",
+        "mm_along": 2289
+      },
+      "coords": {
+        "mm_x": 15293,
+        "mm_y": 5940,
+        "floor": 4
+      }
     },
     {
       "id": 89,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0fg3ks",
+        "mm_along": 791
+      },
+      "coords": {
+        "mm_x": 12884,
+        "mm_y": 10789,
+        "floor": 4
+      }
     },
     {
       "id": 90,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0xg217",
+        "mm_along": 1393
+      },
+      "coords": {
+        "mm_x": 16504,
+        "mm_y": 8078,
+        "floor": 4
+      }
     },
     {
       "id": 91,
@@ -487,67 +1462,184 @@
     {
       "id": 92,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-czi8cz",
+        "mm_along": 496
+      },
+      "coords": {
+        "mm_x": 19567,
+        "mm_y": 11151,
+        "floor": 4
+      }
     },
     {
       "id": 93,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-pk2wuq",
+        "mm_along": 514
+      },
+      "coords": {
+        "mm_x": 17068,
+        "mm_y": 5940,
+        "floor": 4
+      }
     },
     {
       "id": 94,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-7c3j2l",
+        "mm_along": 645
+      },
+      "coords": {
+        "mm_x": 5185,
+        "mm_y": 3113,
+        "floor": 4
+      }
     },
     {
       "id": 95,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-owudxk",
+        "mm_along": 2337
+      },
+      "coords": {
+        "mm_x": 22377,
+        "mm_y": 2381,
+        "floor": 4
+      }
     },
     {
       "id": 96,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-uyjh1n",
+        "mm_along": 2613
+      },
+      "coords": {
+        "mm_x": 9928,
+        "mm_y": 5938,
+        "floor": 4
+      }
     },
     {
       "id": 97,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-y0chy1",
+        "mm_along": 431
+      },
+      "coords": {
+        "mm_x": 3881,
+        "mm_y": 5925,
+        "floor": 4
+      }
     },
     {
       "id": 98,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-8nj4ar",
+        "mm_along": 2108
+      },
+      "coords": {
+        "mm_x": 9238,
+        "mm_y": 7154,
+        "floor": 4
+      }
     },
     {
       "id": 99,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 3979
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 1101,
+        "floor": 4
+      }
     },
     {
       "id": 100,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 2300
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 2780,
+        "floor": 4
+      }
     },
     {
       "id": 101,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-owudxk",
+        "mm_along": 1295
+      },
+      "coords": {
+        "mm_x": 22377,
+        "mm_y": 1339,
+        "floor": 4
+      }
     },
     {
       "id": 102,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-owudxk",
+        "mm_along": 340
+      },
+      "coords": {
+        "mm_x": 22377,
+        "mm_y": 384,
+        "floor": 4
+      }
     },
     {
       "id": 103,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-uyjh1n",
+        "mm_along": 1280
+      },
+      "coords": {
+        "mm_x": 11261,
+        "mm_y": 5938,
+        "floor": 4
+      }
     },
     {
       "id": 104,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 818
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 1335,
+        "floor": 4
+      }
     },
     {
       "id": 105,
@@ -557,47 +1649,128 @@
     {
       "id": 106,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-8nj4ar",
+        "mm_along": 790
+      },
+      "coords": {
+        "mm_x": 9238,
+        "mm_y": 8472,
+        "floor": 4
+      }
     },
     {
       "id": 107,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-8nj4ar",
+        "mm_along": 25
+      },
+      "coords": {
+        "mm_x": 9238,
+        "mm_y": 9237,
+        "floor": 4
+      }
     },
     {
       "id": 108,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-e826ti",
+        "mm_along": 849
+      },
+      "coords": {
+        "mm_x": 25092,
+        "mm_y": 4231,
+        "floor": 4
+      }
     },
     {
       "id": 109,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-y0chy1",
+        "mm_along": 1132
+      },
+      "coords": {
+        "mm_x": 4582,
+        "mm_y": 5925,
+        "floor": 4
+      }
     },
     {
       "id": 110,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 2272
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 2789,
+        "floor": 4
+      }
     },
     {
       "id": 111,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-cp0kvd",
+        "mm_along": 36
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 10476,
+        "floor": 4
+      }
     },
     {
       "id": 112,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-0xg217",
+        "mm_along": 4736
+      },
+      "coords": {
+        "mm_x": 16504,
+        "mm_y": 11421,
+        "floor": 4
+      }
     },
     {
       "id": 113,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-s062l8",
+        "mm_along": 3770
+      },
+      "coords": {
+        "mm_x": 26738,
+        "mm_y": 4287,
+        "floor": 4
+      }
     },
     {
       "id": 114,
       "type": "relay",
-      "tags": []
+      "tags": [],
+      "rail": {
+        "id": "r-12zbj3",
+        "mm_along": 1894
+      },
+      "coords": {
+        "mm_x": 20918,
+        "mm_y": 5942,
+        "floor": 4
+      }
     },
     {
       "id": 115,
