@@ -337,7 +337,7 @@ state's channel mask).
 
 | Status | Body |
 |---|---|
-| `200` | `{ "id_width": int, "lights": [ { "id": int, "type": string, "tags": [string], "coords": Coords \| null, "channels": [ { "name": string, "depth": int } ] } ] }` |
+| `200` | `{ "id_width": int, "rails": [Rail], "lights": [ { "id": int, "type": string, "tags": [string], "coords": Coords \| null, "rail": RailSpot \| null, "channels": [ { "name": string, "depth": int } ] } ] }` |
 
 `id_width` is `1` or `2` (bytes per light id on the wire); `depth` is the channel bit-depth
 (1–8). `tags` is the light's static string-tag array (always an array, possibly empty).
@@ -349,6 +349,20 @@ state's channel mask).
 
 `mm_x` / `mm_y` are millimeters from the floor plan's origin (the building's top-left wall
 corner; x right, y down) and `floor` is the building floor.
+
+`rails` lists the straight runs of track lights hang on (always an array, possibly empty):
+
+```json
+{ "id": "r1", "floor": 5, "from": { "mm_x": 2000, "mm_y": 1500 }, "to": { "mm_x": 9000, "mm_y": 1500 } }
+```
+
+A light on a rail has `rail` set to the rail's `id` and how far along it the light hangs,
+in millimeters from its `from` end; `null` for a light that isn't on a rail. Its `coords`
+are always that spot on the rail, so clients that don't care about rails can ignore them.
+
+```json
+{ "id": "r1", "mm_along": 1200 }
+```
 
 ### 4.4 Tokens
 

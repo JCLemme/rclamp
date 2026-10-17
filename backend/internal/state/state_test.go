@@ -522,3 +522,59 @@ func TestCoordsRejectsBadShapes(t *testing.T) {
 		}
 	}
 }
+
+// TestRails covers lights hung on rails: coords filled in from the rail, or
+// checked against it, and every way a rail reference can be wrong.
+func TestRails(t *testing.T) {
+	load := func(rails, lights string) (*Config, error) {
+		raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
+		 "rails":[` + rails + `],"lights":[` + lights + `]}`
+		var c Config
+		err := json.Unmarshal([]byte(raw), &c)
+		return &c, err
+	}
+	const rail = `{"id":"r1","floor":5,"from":{"mm_x":1000,"mm_y":2000},"to":{"mm_x":1000,"mm_y":6000}}`
+
+	c, err := load(rail, `{"id":1,"type":"br30","rail":{"id":"r1","mm_along":1500}},
+	  {"id":2,"type":"br30","coords":{"mm_x":1002,"mm_y":4000,"floor":5},"rail":{"id":"r1","mm_along":2000}},
+	  {"id":3,"type":"br30"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (Rail{ID: "r1", Floor: 5, From: Point{1000, 2000}, To: Point{1000, 6000}}); !reflect.DeepEqual(c.Rails, []Rail{want}) {
+		t.Fatalf("rails = %+v", c.Rails)
+	}
+	if want := (&Coords{MmX: 1000, MmY: 3500, Floor: 5}); !reflect.DeepEqual(c.Lights[0].Coords, want) {
+		t.Fatalf("coords filled from rail = %+v, want %+v", c.Lights[0].Coords, want)
+	}
+	if c.Lights[1].Coords.MmX != 1002 {
+		t.Fatalf("coords within slack of the rail should be kept as written, got %+v", c.Lights[1].Coords)
+	}
+	if c.Lights[2].Rail != nil || c.Lights[2].Coords != nil {
+		t.Fatalf("light without rail or coords = %+v", c.Lights[2])
+	}
+
+	obj := (&State{Lights: []LightState{{ID: 1}, {ID: 3}}}).ToJSObject(LayoutFromConfig(c))
+	lights := obj["lights"].([]map[string]any)
+	if b, _ := json.Marshal(lights[0]["rail"]); string(b) != `{"id":"r1","mm_along":1500}` {
+		t.Fatalf("shader rail = %s", b)
+	}
+	if b, _ := json.Marshal(lights[1]["rail"]); string(b) != "null" {
+		t.Fatalf("shader rail for an unrailed light = %s, want null", b)
+	}
+
+	for name, tc := range map[string]struct{ rails, lights, want string }{
+		"unknown rail":    {rail, `{"id":7,"type":"br30","rail":{"id":"r9","mm_along":0}}`, `light 7: unknown rail "r9"`},
+		"off the end":     {rail, `{"id":7,"type":"br30","rail":{"id":"r1","mm_along":4100}}`, "light 7: mm_along 4100 is off rail"},
+		"coords disagree": {rail, `{"id":7,"type":"br30","coords":{"mm_x":1500,"mm_y":3000,"floor":5},"rail":{"id":"r1","mm_along":1000}}`, "light 7: coords"},
+		"wrong floor":     {rail, `{"id":7,"type":"br30","coords":{"mm_x":1000,"mm_y":3000,"floor":4},"rail":{"id":"r1","mm_along":1000}}`, "light 7: coords"},
+		"duplicate rail":  {rail + "," + rail, `{"id":7,"type":"br30"}`, `duplicate rail id "r1"`},
+		"rail missing to": {`{"id":"r2","floor":5,"from":{"mm_x":0,"mm_y":0}}`, `{"id":7,"type":"br30"}`, "rail needs all of"},
+		"spot missing mm": {rail, `{"id":7,"type":"br30","rail":{"id":"r1"}}`, `light 7: rail needs both "id" and "mm_along"`},
+		"unknown key":     {`{"id":"r2","floor":5,"from":{"mm_x":0,"mm_y":0},"to":{"mm_x":0,"mm_y":1},"z":1}`, `{"id":7,"type":"br30"}`, "rail must be"},
+	} {
+		if _, err := load(tc.rails, tc.lights); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want it to mention %q", name, err, tc.want)
+		}
+	}
+}

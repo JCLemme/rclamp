@@ -213,11 +213,12 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 		Depth int    `json:"depth"`
 	}
 	type lightOut struct {
-		ID       int           `json:"id"`
-		Type     string        `json:"type"`
-		Tags     []string      `json:"tags"`
-		Coords   *state.Coords `json:"coords"`
-		Channels []channelOut  `json:"channels"`
+		ID       int             `json:"id"`
+		Type     string          `json:"type"`
+		Tags     []string        `json:"tags"`
+		Coords   *state.Coords   `json:"coords"`
+		Rail     *state.RailSpot `json:"rail"`
+		Channels []channelOut    `json:"channels"`
 	}
 	out := make([]lightOut, 0, len(cfg.Lights))
 	for _, lc := range cfg.Lights {
@@ -225,9 +226,13 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 		for _, name := range lc.Channels.Names {
 			ch = append(ch, channelOut{Name: name, Depth: lc.Channels.Depth[name]})
 		}
-		out = append(out, lightOut{ID: lc.ID, Type: lc.Type, Tags: lc.Tags, Coords: lc.Coords, Channels: ch})
+		out = append(out, lightOut{ID: lc.ID, Type: lc.Type, Tags: lc.Tags, Coords: lc.Coords, Rail: lc.Rail, Channels: ch})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"id_width": cfg.IDWidth, "lights": out})
+	rails := cfg.Rails
+	if rails == nil {
+		rails = []state.Rail{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id_width": cfg.IDWidth, "rails": rails, "lights": out})
 }
 
 func (s *Server) getHealth(w http.ResponseWriter, r *http.Request) {
