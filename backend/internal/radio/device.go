@@ -278,11 +278,17 @@ func ClampScanDwell(d uint16) uint16 {
 	return d
 }
 
+// Close stops the read loop and closes the transport. Output still queued for
+// the device is thrown away first: on macOS, closing a serial port waits for
+// its output to drain, which never happens once the device is unplugged.
 func (d *Device) Close() error {
 	select {
 	case <-d.closed:
 	default:
 		close(d.closed)
+	}
+	if f, ok := d.t.(interface{ ResetOutputBuffer() error }); ok {
+		_ = f.ResetOutputBuffer()
 	}
 	return d.t.Close()
 }

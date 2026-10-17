@@ -236,7 +236,9 @@ func (b *Station) connManager(ctx context.Context, globs []string) {
 			b.connected.Store(false)
 			b.setStat(func(s *Stats) { s.Connected = false })
 			if d := b.dev.Swap(nil); d != nil {
-				d.Close()
+				// Closing an unplugged port can still block (see
+				// radio.Device.Close); it mustn't hold up finding the base again.
+				go d.Close()
 			}
 		}
 	}
