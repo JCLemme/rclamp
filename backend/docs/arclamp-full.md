@@ -227,8 +227,12 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
     { "name": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
     { "name": "par30", "channels": { "brightness":8 } }
   ],
+  "rails": [
+    { "id": "r1", "floor": 5, "from": { "mm_x": 7200, "mm_y": 3600 }, "to": { "mm_x": 12000, "mm_y": 3600 } }
+  ],
   "lights": [
-    { "id": 1,  "type": "br30",  "tags": [], "coords": { "mm_x": 8400, "mm_y": 3600, "floor": 5 } },
+    { "id": 1,  "type": "br30",  "tags": [], "coords": { "mm_x": 8400, "mm_y": 3600, "floor": 5 },
+      "rail": { "id": "r1", "mm_along": 1200 } },
     { "id": 2,  "type": "br30",  "tags": [] },
     { "id": 33, "type": "par30", "tags": [] }
   ]
@@ -250,6 +254,13 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
   millimeters from the plan's origin (the building's top-left wall corner; x right, y
   down). Leave it out (or `null`) for a light not placed yet; the empty string older files
   used still loads as unplaced. Any other shape is a boot error naming the light.
+- `rails` (optional) lists the straight runs of track lights hang on: a unique `id`, the
+  `floor`, and `from` / `to` points in plan millimeters. A light's `rail` is
+  `{ "id", "mm_along" }`: which rail, and how far along it from its `from` end. Its
+  `coords` must be that spot on the rail (within 5 mm, same floor); leave `coords` out and
+  the loader fills them in. An unknown rail, an `mm_along` off the rail's ends, or coords
+  that disagree with the rail are boot errors naming the light. Rails are extra: every
+  light still carries its own `coords`, so shaders can use rails or ignore them.
 - **The config is authoritative for:** how many lights exist, what they are, and their
   channel layout. The roomtone template uses config to build the blank state.
 - The orchestrator loads it at boot and exposes it via `GET /v1/lights`.
@@ -655,15 +666,18 @@ frame, at the next `format_rev` bump (the same bump that widens `id` and channel
   ```js
   { initial_time: 1710000000000,
     lights: [ { id: 1, channels: { red: 0, green: 0, blue: 0, cold: 255, warm: 255 },
-                tags: [ "kitchen" ], coords: { mm_x: 8400, mm_y: 3600, floor: 5 } } ] }
+                tags: [ "kitchen" ], coords: { mm_x: 8400, mm_y: 3600, floor: 5 },
+                rail: { id: "r1", mm_along: 1200 } } ] }
   ```
 
   The state a shader receives is the **complete final output of the upstream node** — every
   light and every channel is present (the orchestrator finished the producer's partial by
   defaulting the rest to 0 before it reached the mailbox, §8.2). Each light also carries
   its **static metadata from `lights.json`**: `tags` (array of strings, always an array,
-  possibly empty) and `coords` (`{ mm_x, mm_y, floor }`, or `null` when unplaced). These are **read-only**: the
-  shader's return path only accepts `id` + `channels`, so tags/coords written by a shader
+  possibly empty), `coords` (`{ mm_x, mm_y, floor }`, or `null` when unplaced) and `rail`
+  (`{ id, mm_along }`, or `null` when not on a rail; lights sharing a rail `id` hang on the
+  same track, ordered by `mm_along`). These are **read-only**: the
+  shader's return path only accepts `id` + `channels`, so tags/coords/rail written by a shader
   are dropped and never reach the wire. Anything the shader does not list in its return is
   defaulted to 0 on the way out too: there is **no implicit carry-over** from input to
   output — pass-through is always explicit.

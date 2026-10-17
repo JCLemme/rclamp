@@ -140,8 +140,11 @@ func TestAPIFlow(t *testing.T) {
 	if !strings.Contains(body, `"name":"red"`) || !strings.Contains(body, `"name":"green"`) {
 		t.Fatalf("lights not ordered-channeled: %s", body)
 	}
-	if !strings.Contains(body, `"tags":[]`) || !strings.Contains(body, `"coords":null`) {
-		t.Fatalf("lights missing tags/coords: %s", body)
+	if !strings.Contains(body, `"tags":[]`) || !strings.Contains(body, `"coords":null`) || !strings.Contains(body, `"rail":null`) {
+		t.Fatalf("lights missing tags/coords/rail: %s", body)
+	}
+	if !strings.Contains(body, `"rails":[]`) {
+		t.Fatalf("lights missing the rails list: %s", body)
 	}
 
 	// create a shader

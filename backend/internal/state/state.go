@@ -21,6 +21,7 @@ type Layout struct {
 	// exposed read-only to shaders via ToJSObject; they never ride the wire.
 	Tags   map[int][]string
 	Coords map[int]*Coords
+	Rails  map[int]*RailSpot
 }
 
 // ChannelSet is the ordered channels of one light.
@@ -46,6 +47,7 @@ func LayoutFromConfig(c *Config) *Layout {
 		Lights:  make(map[int]ChannelSet, len(c.Lights)),
 		Tags:    make(map[int][]string, len(c.Lights)),
 		Coords:  make(map[int]*Coords, len(c.Lights)),
+		Rails:   make(map[int]*RailSpot, len(c.Lights)),
 	}
 	for _, lc := range c.Lights {
 		cs := ChannelSet{Names: lc.Channels.Names, Order: make(map[string]int, len(lc.Channels.Names))}
@@ -56,6 +58,7 @@ func LayoutFromConfig(c *Config) *Layout {
 		l.IDOrder = append(l.IDOrder, lc.ID)
 		l.Tags[lc.ID] = lc.Tags
 		l.Coords[lc.ID] = lc.Coords
+		l.Rails[lc.ID] = lc.Rail
 	}
 	return l
 }
@@ -203,9 +206,10 @@ func Merge(s *State, base *State, layout *Layout) {
 }
 
 // ToJSObject builds the name-keyed object graph a shader sees (§7.4):
-// { initial_time, lights: [ { id, channels: { name: value }, tags, coords } ] }.
-// tags/coords are the light's static metadata from the layout, read-only;
-// coords is { mm_x, mm_y, floor }, or null for a light not yet placed.
+// { initial_time, lights: [ { id, channels: { name: value }, tags, coords, rail } ] }.
+// tags/coords/rail are the light's static metadata from the layout, read-only;
+// coords is { mm_x, mm_y, floor }, or null for a light not yet placed; rail is
+// { id, mm_along }, or null for a light not on a rail.
 func (s *State) ToJSObject(layout *Layout) map[string]any {
 	lights := make([]map[string]any, 0, len(s.Lights))
 	for _, ls := range s.Lights {
@@ -218,6 +222,7 @@ func (s *State) ToJSObject(layout *Layout) map[string]any {
 			"channels": ch,
 			"tags":     layout.Tags[ls.ID],
 			"coords":   layout.Coords[ls.ID],
+			"rail":     layout.Rails[ls.ID],
 		})
 	}
 	return map[string]any{
