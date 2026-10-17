@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -373,7 +374,7 @@ func TestLightTypesResolveChannels(t *testing.T) {
 	  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
 	  {"name":"par30","channels":{"brightness":8}}],
 	 "lights":[
-	  {"id":1,"type":"br30","tags":["kitchen","pendant"],"coords":"2.5,1.0"},
+	  {"id":1,"type":"br30","tags":["kitchen","pendant"],"coords":{"mm_x":2500,"mm_y":1000.5,"floor":5}},
 	  {"id":2,"type":"br30"},
 	  {"id":33,"type":"par30","tags":[],"coords":""}]}`
 	var c Config
@@ -394,11 +395,15 @@ func TestLightTypesResolveChannels(t *testing.T) {
 	if want := []string{"kitchen", "pendant"}; !reflect.DeepEqual(l1.Tags, want) {
 		t.Fatalf("tags = %v, want %v", l1.Tags, want)
 	}
-	if l1.Coords != "2.5,1.0" {
-		t.Fatalf("coords = %q", l1.Coords)
+	if want := (&Coords{MmX: 2500, MmY: 1000.5, Floor: 5}); !reflect.DeepEqual(l1.Coords, want) {
+		t.Fatalf("coords = %+v, want %+v", l1.Coords, want)
 	}
-	if len(c.Lights[1].Tags) != 0 || c.Lights[1].Coords != "" {
-		t.Fatalf("omitted tags/coords = %v, %q", c.Lights[1].Tags, c.Lights[1].Coords)
+	if len(c.Lights[1].Tags) != 0 || c.Lights[1].Coords != nil {
+		t.Fatalf("omitted tags/coords = %v, %+v", c.Lights[1].Tags, c.Lights[1].Coords)
+	}
+	// The empty string older files used for "unplaced" still loads as unplaced.
+	if c.Lights[2].Coords != nil {
+		t.Fatalf(`"coords":"" = %+v, want nil`, c.Lights[2].Coords)
 	}
 	par := c.Lights[2]
 	if !reflect.DeepEqual(par.Channels.Names, []string{"brightness"}) {
@@ -443,14 +448,13 @@ func TestRejectDuplicateLightType(t *testing.T) {
 	}
 }
 
-
 // TestToJSObjectEmitsMetadata ensures tags/coords from the layout reach the
 // JS-visible object per light. The shader return path only decodes id +
 // channels, so shaders cannot write these fields back (read-only by
 // construction).
 func TestToJSObjectEmitsMetadata(t *testing.T) {
 	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
-	 "lights":[{"id":1,"type":"br30","tags":["kitchen"],"coords":"2.5,1.0"},
+	 "lights":[{"id":1,"type":"br30","tags":["kitchen"],"coords":{"mm_x":2500,"mm_y":1000,"floor":4}},
 	           {"id":2,"type":"br30"}]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
@@ -460,8 +464,8 @@ func TestToJSObjectEmitsMetadata(t *testing.T) {
 	if !reflect.DeepEqual(layout.Tags[1], []string{"kitchen"}) {
 		t.Fatalf("layout tags[1] = %#v", layout.Tags[1])
 	}
-	if layout.Coords[1] != "2.5,1.0" {
-		t.Fatalf("layout coords[1] = %q", layout.Coords[1])
+	if want := (&Coords{MmX: 2500, MmY: 1000, Floor: 4}); !reflect.DeepEqual(layout.Coords[1], want) {
+		t.Fatalf("layout coords[1] = %+v", layout.Coords[1])
 	}
 	st := &State{InitialTime: 5, Lights: []LightState{
 		{ID: 1, Channels: map[string]uint8{"red": 1}},
@@ -472,16 +476,17 @@ func TestToJSObjectEmitsMetadata(t *testing.T) {
 	if !reflect.DeepEqual(lights[0]["tags"], []string{"kitchen"}) {
 		t.Fatalf("light1 tags = %#v", lights[0]["tags"])
 	}
-	if lights[0]["coords"] != "2.5,1.0" {
-		t.Fatalf("light1 coords = %#v", lights[0]["coords"])
+	// Shaders see coords as JSON: an object, or null when unplaced.
+	if b, _ := json.Marshal(lights[0]["coords"]); string(b) != `{"mm_x":2500,"mm_y":1000,"floor":4}` {
+		t.Fatalf("light1 coords = %s", b)
 	}
 	// Omitted tags decode to an empty array, never null: l.tags.map works
 	// unconditionally in shaders.
 	if tags, ok := lights[1]["tags"].([]string); !ok || len(tags) != 0 {
 		t.Fatalf("light2 tags = %#v, want empty array", lights[1]["tags"])
 	}
-	if lights[1]["coords"] != "" {
-		t.Fatalf("light2 coords = %#v", lights[1]["coords"])
+	if b, _ := json.Marshal(lights[1]["coords"]); string(b) != "null" {
+		t.Fatalf("light2 coords = %s, want null", b)
 	}
 	// Metadata is not state: it must never leak into the wire codec.
 	packed, err := Pack(st, layout)
@@ -495,6 +500,25 @@ func TestToJSObjectEmitsMetadata(t *testing.T) {
 	for _, ls := range back.Lights {
 		if len(ls.Channels) != 1 {
 			t.Fatalf("unpacked light %d channels = %v", ls.ID, ls.Channels)
+		}
+	}
+}
+
+// TestCoordsRejectsBadShapes ensures a malformed coords fails the load with
+// the light named, rather than silently leaving the light unplaced.
+func TestCoordsRejectsBadShapes(t *testing.T) {
+	for _, coords := range []string{
+		`"2.5,1.0"`,
+		`{"mm_x":1,"mm_y":2}`,
+		`{"mm_x":1,"mm_y":2,"floor":4,"z":0}`,
+		`[1,2,4]`,
+	} {
+		raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
+		 "lights":[{"id":7,"type":"br30","coords":` + coords + `}]}`
+		var c Config
+		err := json.Unmarshal([]byte(raw), &c)
+		if err == nil || !strings.Contains(err.Error(), "light 7") {
+			t.Errorf("coords %s: err = %v, want a light 7 error", coords, err)
 		}
 	}
 }

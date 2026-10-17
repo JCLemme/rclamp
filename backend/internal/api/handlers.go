@@ -14,6 +14,7 @@ import (
 
 	"arclamp/internal/room"
 	"arclamp/internal/scene"
+	"arclamp/internal/state"
 )
 
 func (s *Server) getScene(w http.ResponseWriter, r *http.Request) {
@@ -212,11 +213,11 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 		Depth int    `json:"depth"`
 	}
 	type lightOut struct {
-		ID       int          `json:"id"`
-		Type     string       `json:"type"`
-		Tags     []string     `json:"tags"`
-		Coords   string       `json:"coords"`
-		Channels []channelOut `json:"channels"`
+		ID       int           `json:"id"`
+		Type     string        `json:"type"`
+		Tags     []string      `json:"tags"`
+		Coords   *state.Coords `json:"coords"`
+		Channels []channelOut  `json:"channels"`
 	}
 	out := make([]lightOut, 0, len(cfg.Lights))
 	for _, lc := range cfg.Lights {
