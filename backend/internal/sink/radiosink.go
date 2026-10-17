@@ -12,7 +12,7 @@ import (
 // RadioSink sits between the backend and the broadcast driver: it consumes
 // the complete *state.State and calls orch.SetLights with each light's
 // Lemtone value (sent as 0x07) and orch.SetRelays with the relay on/off map
-// (`brightness` >= OnThreshold). The broadcaster sends each light's value or
+// (`on` >= OnThreshold). The broadcaster sends each light's value or
 // relay bit only if the light is bound as a bulb or a relay on some station.
 // Lights with an id > 255 have no on-air id and are skipped.
 //
@@ -66,15 +66,15 @@ func mapState(st *state.State) map[broadcast.LightID]broadcast.Lemtone {
 	return updates
 }
 
-// mapRelays derives relay on/off from each light's `brightness` channel: on at
-// or above OnThreshold.
+// mapRelays derives relay on/off from each light's `on` channel: on at or
+// above OnThreshold. NaN is off.
 func mapRelays(st *state.State) map[broadcast.LightID]bool {
 	relays := make(map[broadcast.LightID]bool)
 	for _, ls := range st.Lights {
 		if ls.ID > 0xFF {
 			continue
 		}
-		if v, ok := ls.Channels["brightness"]; ok {
+		if v, ok := ls.Channels["on"]; ok {
 			relays[broadcast.LightID(strconv.Itoa(ls.ID))] = v >= OnThreshold
 		}
 	}

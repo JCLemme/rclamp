@@ -289,13 +289,13 @@ function oklabSwatch(a, b) {
 
 // Map a light's channels to a CSS colour. Lemtone lights: the colour of a, b
 // (OKLab at L = 1), dimmed by brightness on a cube-root (roughly perceptual)
-// scale where 1.0 is 1000 lm. Relays (brightness only): a 2700 K incandescent,
-// on at >= 0.4 like the radio sink's cut.
+// scale where 1.0 is 1000 lm. Relays (an `on` channel): a 2700 K
+// incandescent, on at >= 0.5 like the radio sink's cut.
 function lightColor(ch) {
   const br = typeof ch.brightness === "number" ? ch.brightness : 0;
   let a, b, level;
-  if (ch.a === undefined && ch.b === undefined) {
-    if (!(br >= 0.4)) return "rgb(0,0,0)";
+  if (ch.on !== undefined) {
+    if (!(ch.on >= 0.5)) return "rgb(0,0,0)";
     a = 0.074312; b = 0.153260; level = 0.85;
   } else {
     a = ch.a || 0; b = ch.b || 0;
@@ -335,7 +335,7 @@ function renderRoomForm() {
   lab.textContent = "All lights (" + Object.keys(lightsById).length + ")";
   group.appendChild(lab);
   // Union of channels in first-seen light order (Lemtone lights: a, b,
-  // brightness, fidelity; relays only brightness).
+  // brightness, fidelity; relays on).
   const chans = [];
   Object.keys(lightsById).forEach(function (id) {
     lightsById[id].channels.forEach(function (c) {
@@ -345,7 +345,7 @@ function renderRoomForm() {
   // Slider ranges: a and b cover most real colours at L = 1 (b reaches -1.1
   // for deep blue/violet), brightness goes a little past 1000 lm. Values are
   // passed through unclamped, so these are just the slider's reach.
-  const RANGES = { a: [-0.4, 0.4, 0.001], b: [-0.4, 0.4, 0.001], brightness: [0, 1.5, 0.005], fidelity: [0, 1, 0.01] };
+  const RANGES = { a: [-0.4, 0.4, 0.001], b: [-0.4, 0.4, 0.001], brightness: [0, 1.5, 0.005], fidelity: [0, 1, 0.01], on: [0, 1, 1] };
   chans.forEach(function (name) {
     const r = RANGES[name] || [-1, 1, 0.01];
     const row = document.createElement("div");
@@ -367,7 +367,7 @@ function renderRoomForm() {
   });
   box.appendChild(group);
   // Apply expands each touched channel to a delta for every light that has
-  // it (Lemtone lights get a/b/brightness/fidelity, relays only brightness).
+  // it (Lemtone lights get a/b/brightness/fidelity, relays on).
   $("setroom").onclick = function () {
     const lights = {};
     roomTouched.forEach(function (chan) {
@@ -792,8 +792,9 @@ const DEMOS = [  { name: "warm breathe (all 55)", script: `function update(prev,
   return { lights: [ { id: target, channels: { brightness: br } } ] };
 }` },
   { name: "all off (reset)", script: `function update(prev, curr, init){
-  // Every light off, bulbs, panels and old bulbs alike.
-  return { lights: prev.lights.map(function (l) { return { id: l.id, channels: { brightness: 0 } }; }) };
+  // Every light off, bulbs, panels and old bulbs alike (channels a light
+  // doesn't have are ignored).
+  return { lights: prev.lights.map(function (l) { return { id: l.id, channels: { brightness: 0, on: 0 } }; }) };
 }` },
 ];
 

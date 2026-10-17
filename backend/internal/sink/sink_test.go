@@ -44,10 +44,9 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// TestOnThreshold ensures the relay on/off cut is at brightness >= 0.4
-// (400 lm), until the old bulbs are measured.
+// TestOnThreshold ensures the relay on/off cut is at on >= 0.5.
 func TestOnThreshold(t *testing.T) {
-	if OnThreshold != 0.4 {
-		t.Fatalf("OnThreshold = %v, want 0.4", OnThreshold)
+	if OnThreshold != 0.5 {
+		t.Fatalf("OnThreshold = %v, want 0.5", OnThreshold)
 	}
 }

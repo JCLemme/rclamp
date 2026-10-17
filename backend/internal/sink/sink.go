@@ -17,11 +17,10 @@ type Sink interface {
 	Name() string
 }
 
-// OnThreshold is the relay cut: a relay light is on when its `brightness`
-// channel is >= OnThreshold (see RadioSink / mapRelays). Brightness 1.0 is
-// 1000 lm, so this is 400 lm: about half an old bulb's output, until they're
-// measured.
-const OnThreshold = 0.4
+// OnThreshold is the relay cut: a relay light is on when its `on` channel is
+// >= OnThreshold (see RadioSink / mapRelays). 1 is on and 0 is off; anything
+// in between switches at the halfway point.
+const OnThreshold = 0.5
 
 // LumensPerBrightness is what brightness 1.0 means: 1000 lm, a fixed unit
 // (§4.2), not any one light's maximum.

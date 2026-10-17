@@ -9,7 +9,7 @@ import (
 
 const roomTestConfig = `{"id_width":1,"light_types":[
   {"name":"br30","channels":["a","b","brightness","fidelity"]},
-  {"name":"par30","channels":["brightness"]}],
+  {"name":"par30","channels":["on"]}],
  "lights":[
   {"id":1,"type":"br30"},
   {"id":33,"type":"par30"}]}`
@@ -43,8 +43,8 @@ func TestDefaultWarmTemplate(t *testing.T) {
 			t.Fatalf("br30 %s = %v, want %v", c, br[c], v)
 		}
 	}
-	if got := byID[33].Channels; len(got) != 1 || got["brightness"] != 0 {
-		t.Fatalf("par30 channels = %v, want just brightness 0 (off)", got)
+	if got := byID[33].Channels; len(got) != 1 || got["on"] != 0 {
+		t.Fatalf("par30 channels = %v, want just on 0 (off)", got)
 	}
 }
 
@@ -71,8 +71,8 @@ func TestMergeAppliesDelta(t *testing.T) {
 		t.Fatalf("br30 fidelity = %v, want 1", got)
 	}
 	// Light 33 not named in the delta at all: default stands.
-	if got := byID[33].Channels["brightness"]; got != 0 {
-		t.Fatalf("par30 brightness = %v, want 0 (light not mentioned)", got)
+	if got := byID[33].Channels["on"]; got != 0 {
+		t.Fatalf("par30 on = %v, want 0 (light not mentioned)", got)
 	}
 }
 

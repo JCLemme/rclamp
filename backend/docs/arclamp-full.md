@@ -216,6 +216,7 @@ The channel vocabulary is **Lemtone** (canonical: rc-bulb-firmware `lemtone/`):
 | `a`, `b` | colour, as OKLab a and b at L = 1 | about −0.84…0.80 and −1.14…0.50 (the 0x07 wire range) |
 | `brightness` | luminous flux; **1.0 = 1000 lm**, a fixed unit, not any light's maximum | 0…7.1 |
 | `fidelity` | 0 builds unsaturated colours from RGB, 1 from the white LEDs | 0…1 |
+| `on` | a relay's switch: on at 0.5 or more | 0 or 1 |
 
 Usual ranges are what the wire can carry, not limits: values outside them pass through
 the pipeline untouched (a shader can make brightness 2.0 for a later one to scale down,
@@ -227,9 +228,9 @@ Today's lights:
   LemtoneUpdate, and each bulb solves its own PWM. Brightness is absolute, so saturated
   colours are dim: a bulb's pure blue tops out near 0.028, red 0.048, green 0.12. Asked for
   more, the bulb keeps the brightness and fades the colour toward white.
-- Relay-switched old bulbs — `brightness` only; the sink switches a relay on at
-  `brightness >= 0.4` (400 lm, about half an old bulb's output, until they're measured).
-  Because the vocabulary is shared, "dim the room" is one operation across every light.
+- Relay-switched old bulbs — `on` only; the sink switches the relay on at `on >= 0.5`.
+  They can't dim, so they get their own channel rather than a brightness that would only
+  ever act as a step.
 
 Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 
@@ -239,7 +240,7 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 {
   "light_types": [
     { "name": "br30",  "channels": ["a", "b", "brightness", "fidelity"] },
-    { "name": "par30", "channels": ["brightness"] }
+    { "name": "par30", "channels": ["on"] }
   ],
   "rails": [
     { "id": "r1", "floor": 5, "from": { "mm_x": 7200, "mm_y": 3600 }, "to": { "mm_x": 12000, "mm_y": 3600 } }
@@ -256,7 +257,7 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 - `light_types` maps a **type name → ordered list of channel names** (at most 8: the
   packed format's channel mask is one byte). The list order *is* the channel order used
   by the wire codec. Channel names are the shared vocabulary across light types (§4.1):
-  Lemtone lights define `a, b, brightness, fidelity`; relays define `brightness`.
+  Lemtone lights define `a, b, brightness, fidelity`; relays define `on`.
 - Lights in `lights` name a `type` — the loader **copies** that type's channel layout
   into each light, so the runtime model carries the full ordered channel list per light
   (and `GET /v1/lights` returns it). An unrecognized `type` is a
@@ -294,7 +295,7 @@ The template is **per-light only** (key = light id, value = channel → value):
 ```jsonc
 { "lights": {
     "1":  { "a": 0.074312, "b": 0.153260, "brightness": 0.5, "fidelity": 1 },
-    "33": { "brightness": 1 }
+    "33": { "on": 1 }
 } }
 ```
 
@@ -316,8 +317,7 @@ The **boot default** (before any template is set) lights the room rather than
 leaving it dark, and sets every channel of every light, so nothing below the shader stack
 is ever unset: exactly 3000 K at brightness 0.7 (700 lm) and fidelity 1. 3000 K is `a`
 0.0600728851, `b` 0.134711643: the Planckian locus in OKLab at L = 1, computed as Walter's
-Lemtone tool page does. Lights with only a brightness channel (the relay-switched old
-bulbs) start off.
+Lemtone tool page does. The relay-switched old bulbs start off (`on` 0).
 
 It is set via **`PUT /v1/shader/0`** with the template as the body (Section 10) — there is
 deliberately no separate roomtone endpoint; the fixed ID *is* the uniform access path.
@@ -839,7 +839,7 @@ Concrete sinks:
    }
    ```
    A `stub` driver logs frames; a future `midi`/`DMX`/custom-USB driver slots in. Only the
-   relay comparison logic (`brightness >= 0.4 → on`) is guaranteed and represented here.
+   relay comparison logic (`on >= 0.5 → on`) is guaranteed and represented here.
    (Today's radio sink sends Lemtone lights as 0x07 LemtoneUpdate tables of up to 11
    bulbs, with brightness × 1000 as lumens, and relays as 0x40 RelaysUpdate. It is the one
    place values meet a device: out-of-range colours move toward white along their hue until

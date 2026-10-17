@@ -59,7 +59,7 @@ func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 	t.Helper()
 	cfgRaw := `{"id_width":1,"light_types":[
       {"name":"br30","channels":["a","b","brightness","fidelity"]},
-      {"name":"par30","channels":["brightness"]}],
+      {"name":"par30","channels":["on"]}],
  "lights":[
       {"id":1,"type":"br30"},
       {"id":33,"type":"par30"}]}`
@@ -139,7 +139,7 @@ func TestAPIFlow(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("lights: %d", code)
 	}
-	if !strings.Contains(body, `"channels":["a","b","brightness","fidelity"]`) || !strings.Contains(body, `"channels":["brightness"]`) {
+	if !strings.Contains(body, `"channels":["a","b","brightness","fidelity"]`) || !strings.Contains(body, `"channels":["on"]`) {
 		t.Fatalf("lights not ordered-channeled: %s", body)
 	}
 	if !strings.Contains(body, `"tags":[]`) || !strings.Contains(body, `"coords":null`) || !strings.Contains(body, `"rail":null`) {
@@ -640,7 +640,7 @@ func TestTokenAPI(t *testing.T) {
 func TestRoomtoneMergePartial(t *testing.T) {
 	ts, _ := testServer(t)
 	// Default roomtone: 3000 K at brightness 0.7, old bulbs off. Tune only light 33.
-	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"33":{"brightness":0.1}}}`)
+	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"33":{"on":1}}}`)
 	if code != http.StatusOK {
 		t.Fatalf("roomtone merge: %d %s", code, body)
 	}
@@ -648,7 +648,7 @@ func TestRoomtoneMergePartial(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("get roomtone: %d", code)
 	}
-	if !strings.Contains(body, `"brightness":0.1`) {
+	if !strings.Contains(body, `"33":{"on":1}`) {
 		t.Fatalf("merged value missing: %s", body)
 	}
 	var got struct {
@@ -659,8 +659,13 @@ func TestRoomtoneMergePartial(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.Template.Lights["1"], room.Default) {
-		t.Fatalf("untouched light value not preserved: %v, want %v", got.Template.Lights["1"], room.Default)
+	// Light 1 has the Lemtone channels, so it gets those of the default.
+	want := map[string]float32{}
+	for _, name := range []string{"a", "b", "brightness", "fidelity"} {
+		want[name] = room.Default[name]
+	}
+	if !reflect.DeepEqual(got.Template.Lights["1"], want) {
+		t.Fatalf("untouched light value not preserved: %v, want %v", got.Template.Lights["1"], want)
 	}
 }
 

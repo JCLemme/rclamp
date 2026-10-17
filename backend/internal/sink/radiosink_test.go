@@ -64,12 +64,12 @@ func TestMapStateSkipsOversizeID(t *testing.T) {
 
 func TestMapRelaysThreshold(t *testing.T) {
 	st := &state.State{Lights: []state.LightState{
-		{ID: 64, Channels: map[string]float32{"brightness": 0.4}},
-		{ID: 65, Channels: map[string]float32{"brightness": 0.39}},
-		{ID: 66, Channels: map[string]float32{"brightness": 3}},
-		{ID: 67, Channels: map[string]float32{"brightness": float32(math.NaN())}},
-		{ID: 1, Channels: map[string]float32{"a": 1}}, // no brightness: not a relay
-		{ID: 300, Channels: map[string]float32{"brightness": 1}},
+		{ID: 64, Channels: map[string]float32{"on": 1}},
+		{ID: 65, Channels: map[string]float32{"on": 0.49}},
+		{ID: 66, Channels: map[string]float32{"on": 0.5}},
+		{ID: 67, Channels: map[string]float32{"on": float32(math.NaN())}},
+		{ID: 1, Channels: map[string]float32{"brightness": 1}}, // no on channel: not a relay
+		{ID: 300, Channels: map[string]float32{"on": 1}},
 	}}
 	got := mapRelays(st)
 	want := map[broadcast.LightID]bool{"64": true, "65": false, "66": true, "67": false}

@@ -22,7 +22,7 @@
     {
       "name": "relay",
       "channels": [
-        "brightness"
+        "on"
       ]
     }
   ],
