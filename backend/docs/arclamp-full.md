@@ -314,9 +314,10 @@ tick wall-clock.
 
 The **boot default** (before any template is set) lights the room rather than
 leaving it dark, and sets every channel of every light, so nothing below the shader stack
-is ever unset: 2800 K at brightness 0.8 (800 lm) and fidelity 1. 2800 K is `a` 0.069097,
-`b` 0.146986: the Planckian locus in OKLab at L = 1, computed as Walter's Lemtone tool page
-does. Relays get brightness 0.8, which is on.
+is ever unset: exactly 3000 K at brightness 0.7 (700 lm) and fidelity 1. 3000 K is `a`
+0.0600728851, `b` 0.134711643: the Planckian locus in OKLab at L = 1, computed as Walter's
+Lemtone tool page does. Lights with only a brightness channel (the relay-switched old
+bulbs) start off.
 
 It is set via **`PUT /v1/shader/0`** with the template as the body (Section 10) — there is
 deliberately no separate roomtone endpoint; the fixed ID *is* the uniform access path.
@@ -677,7 +678,7 @@ the layout — so one hypothetical >8-channel light widens the mask for every fr
 
   ```js
   { initial_time: 1710000000000,
-    lights: [ { id: 1, channels: { a: 0.069097, b: 0.146986, brightness: 0.8, fidelity: 1 },
+    lights: [ { id: 1, channels: { a: 0.060072884, b: 0.13471164, brightness: 0.7, fidelity: 1 },
                 tags: [ "kitchen" ], coords: { mm_x: 8400, mm_y: 3600, floor: 5 },
                 rail: { id: "r1", mm_along: 1200 } } ] }
   ```
@@ -820,7 +821,7 @@ Concrete sinks:
    see (§7.4):
    ```json
    { "initial_time": 1710000000000,
-     "lights": [ {"id":1,"channels":{"a":0.069097,"b":0.146986,"brightness":0.8,"fidelity":1}} ] }
+     "lights": [ {"id":1,"channels":{"a":0.060072884,"b":0.13471164,"brightness":0.7,"fidelity":1}} ] }
    ```
    (name-keyed, complete states: every state a sink sees has every light and every channel
    present, defaults filled in by the orchestrator per §7.4 — clients are stateless and

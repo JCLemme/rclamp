@@ -97,7 +97,7 @@ Example:
     "id": 0,
     "type": "roomtone",
     "position": 0,
-    "template": { "lights": { "1": { "a": 0.069097, "b": 0.146986, "brightness": 0.8, "fidelity": 1 }, "64": { "brightness": 0.8 } } },
+    "template": { "lights": { "1": { "a": 0.060072884, "b": 0.13471164, "brightness": 0.7, "fidelity": 1 }, "64": { "brightness": 0 } } },
     "state": "running",
     "muted": false,
     "respawns": -1,
@@ -283,7 +283,8 @@ Request:
 
 Values are numbers (float32), stored as given: out-of-range values are allowed, since only
 the radio sink maps values onto a device. Channel names must exist on the light. A boot
-starts every light at 2800 K, brightness 0.8, fidelity 1 (`a` 0.069097, `b` 0.146986).
+starts every Lemtone light at exactly 3000 K, brightness 0.7 (700 lm), fidelity 1 (`a` 0.0600728851,
+`b` 0.134711643), and the relay-switched old bulbs off (brightness 0).
 
 | Status | Body |
 |---|---|
@@ -463,8 +464,8 @@ Complete state: every light, every channel present (missing = 0).
 {
   "initial_time": 1724842800000,
   "lights": [
-    { "id": 1, "channels": { "a": 0.069097, "b": 0.146986, "brightness": 0.8, "fidelity": 1 } },
-    { "id": 64, "channels": { "brightness": 0.8 } }
+    { "id": 1, "channels": { "a": 0.060072884, "b": 0.13471164, "brightness": 0.7, "fidelity": 1 } },
+    { "id": 64, "channels": { "brightness": 0 } }
   ]
 }
 ```

@@ -10,11 +10,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 
 	"arclamp/internal/auth"
+	"arclamp/internal/room"
 	"arclamp/internal/scene"
 	"arclamp/internal/sink"
 	"arclamp/internal/state"
@@ -637,7 +639,7 @@ func TestTokenAPI(t *testing.T) {
 // other light keeps its current template value.
 func TestRoomtoneMergePartial(t *testing.T) {
 	ts, _ := testServer(t)
-	// Default roomtone: 2800 K at brightness 0.8. Tune only light 33.
+	// Default roomtone: 3000 K at brightness 0.7, old bulbs off. Tune only light 33.
 	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"33":{"brightness":0.1}}}`)
 	if code != http.StatusOK {
 		t.Fatalf("roomtone merge: %d %s", code, body)
@@ -649,8 +651,16 @@ func TestRoomtoneMergePartial(t *testing.T) {
 	if !strings.Contains(body, `"brightness":0.1`) {
 		t.Fatalf("merged value missing: %s", body)
 	}
-	if !strings.Contains(body, `"1":{"a":0.069097,"b":0.146986,"brightness":0.8,"fidelity":1}`) {
-		t.Fatalf("untouched light value not preserved: %s", body)
+	var got struct {
+		Template struct {
+			Lights map[string]map[string]float32 `json:"lights"`
+		} `json:"template"`
+	}
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Template.Lights["1"], room.Default) {
+		t.Fatalf("untouched light value not preserved: %v, want %v", got.Template.Lights["1"], room.Default)
 	}
 }
 

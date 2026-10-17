@@ -56,20 +56,20 @@ type RoomTone struct {
 }
 
 // Default is the room tone a fresh boot comes on with, so the room is lit
-// rather than dark: 2800 K at 800 lm, built from the white LEDs. a and b are
-// the 2800 K point on the Planckian locus in OKLab at L = 1, computed as
+// rather than dark: 3000 K at 700 lm, built from the white LEDs. a and b are
+// the 3000 K point on the Planckian locus in OKLab at L = 1, computed as
 // Walter's Lemtone tool page does (its 2700 K lands on the firmware's golden
-// wire codes 1139 / 1616).
+// wire codes 1139 / 1616; 3000 K encodes as 1121 / 1592).
 var Default = map[string]float32{
-	"a":          0.069097,
-	"b":          0.146986,
-	"brightness": 0.8,
+	"a":          0.0600728851,
+	"b":          0.134711643,
+	"brightness": 0.7,
 	"fidelity":   1,
 }
 
 // New creates a RoomTone for the given physical config with the Default
-// template: every light gets each Default channel it has (a relay, with only
-// brightness, gets brightness).
+// template: every light gets each Default channel it has. Lights with only a
+// brightness channel (the relay-switched old bulbs) start off.
 func New(cfg *state.Config) *RoomTone {
 	t := &Template{Lights: map[int]map[string]float32{}}
 	for _, lc := range cfg.Lights {
@@ -78,6 +78,9 @@ func New(cfg *state.Config) *RoomTone {
 			if v, ok := Default[name]; ok {
 				m[name] = v
 			}
+		}
+		if len(lc.Channels.Names) == 1 && lc.Channels.Names[0] == "brightness" {
+			m["brightness"] = 0
 		}
 		if len(m) > 0 {
 			t.Lights[lc.ID] = m

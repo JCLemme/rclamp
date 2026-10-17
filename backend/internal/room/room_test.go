@@ -23,9 +23,9 @@ func roomTestRT(t *testing.T) (*RoomTone, *state.Config) {
 	return New(&cfg), &cfg
 }
 
-// TestDefaultWarmTemplate ensures a fresh RoomTone produces 2800 K white at
-// brightness 0.8 (the wanted default before any template is set), and the
-// relay PAR30s brightness 0.8 (on), so a fresh boot is lit, not dark.
+// TestDefaultWarmTemplate ensures a fresh RoomTone produces 3000 K white at
+// brightness 0.7 (the wanted default before any template is set), so a fresh
+// boot is lit, not dark, with the relay PAR30s off.
 func TestDefaultWarmTemplate(t *testing.T) {
 	rt, _ := roomTestRT(t)
 	bl := rt.State(1710000000000)
@@ -37,14 +37,14 @@ func TestDefaultWarmTemplate(t *testing.T) {
 		byID[ls.ID] = ls
 	}
 	br := byID[1].Channels
-	want := map[string]float32{"a": 0.069097, "b": 0.146986, "brightness": 0.8, "fidelity": 1}
+	want := map[string]float32{"a": 0.0600728851, "b": 0.134711643, "brightness": 0.7, "fidelity": 1}
 	for c, v := range want {
 		if br[c] != v {
 			t.Fatalf("br30 %s = %v, want %v", c, br[c], v)
 		}
 	}
-	if got := byID[33].Channels; len(got) != 1 || got["brightness"] != 0.8 {
-		t.Fatalf("par30 channels = %v, want just brightness 0.8", got)
+	if got := byID[33].Channels; len(got) != 1 || got["brightness"] != 0 {
+		t.Fatalf("par30 channels = %v, want just brightness 0 (off)", got)
 	}
 }
 
@@ -64,15 +64,15 @@ func TestMergeAppliesDelta(t *testing.T) {
 		t.Fatalf("br30 brightness = %v, want 0.25", got)
 	}
 	// ...every other channel untouched by the delta.
-	if got := byID[1].Channels["a"]; got != 0.069097 {
-		t.Fatalf("br30 a = %v, want 0.069097 (untouched by delta)", got)
+	if got := byID[1].Channels["a"]; got != 0.0600728851 {
+		t.Fatalf("br30 a = %v, want 0.0600728851 (untouched by delta)", got)
 	}
 	if got := byID[1].Channels["fidelity"]; got != 1 {
 		t.Fatalf("br30 fidelity = %v, want 1", got)
 	}
 	// Light 33 not named in the delta at all: default stands.
-	if got := byID[33].Channels["brightness"]; got != 0.8 {
-		t.Fatalf("par30 brightness = %v, want 0.8 (light not mentioned)", got)
+	if got := byID[33].Channels["brightness"]; got != 0 {
+		t.Fatalf("par30 brightness = %v, want 0 (light not mentioned)", got)
 	}
 }
 
@@ -90,8 +90,8 @@ func TestMergeAddsChannelToExistingLight(t *testing.T) {
 	if got := byID[1].Channels["fidelity"]; got != 0.5 {
 		t.Fatalf("br30 fidelity = %v, want 0.5", got)
 	}
-	if got := byID[1].Channels["brightness"]; got != 0.8 {
-		t.Fatalf("br30 brightness = %v, want 0.8", got)
+	if got := byID[1].Channels["brightness"]; got != 0.7 {
+		t.Fatalf("br30 brightness = %v, want 0.7", got)
 	}
 }
 
