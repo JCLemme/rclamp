@@ -100,12 +100,64 @@ type LightTypeConfig struct {
 // LightConfig describes one physical light. Channels are not stored in the
 // file; they are resolved from the light's Type in LightTypes at load.
 type LightConfig struct {
-	ID     int      `json:"id"`
-	Type   string   `json:"type"`
-	Tags   []string `json:"tags"`
-	Coords string   `json:"coords"`
+	ID   int      `json:"id"`
+	Type string   `json:"type"`
+	Tags []string `json:"tags"`
+	// Coords is where the light physically is; nil until it's been placed.
+	Coords *Coords `json:"coords"`
 	// Channels holds the type's channel map, resolved at load.
 	Channels ChannelMap `json:"-"`
+}
+
+// Coords places a light on a floor plan: millimeters from the plan's origin
+// (the building's top-left wall corner, x right and y down) on the given
+// floor.
+type Coords struct {
+	MmX   float64 `json:"mm_x"`
+	MmY   float64 `json:"mm_y"`
+	Floor int     `json:"floor"`
+}
+
+func (lc *LightConfig) UnmarshalJSON(b []byte) error {
+	var r struct {
+		ID     int             `json:"id"`
+		Type   string          `json:"type"`
+		Tags   []string        `json:"tags"`
+		Coords json.RawMessage `json:"coords"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return err
+	}
+	coords, err := parseCoords(r.Coords)
+	if err != nil {
+		return fmt.Errorf("light %d: %w", r.ID, err)
+	}
+	*lc = LightConfig{ID: r.ID, Type: r.Type, Tags: r.Tags, Coords: coords}
+	return nil
+}
+
+// parseCoords reads a light's "coords": an object with all of mm_x, mm_y and
+// floor, or absent / null for an unplaced light. The empty string older
+// lights.json files used for "unplaced" is still accepted.
+func parseCoords(raw json.RawMessage) (*Coords, error) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || bytes.Equal(t, []byte("null")) || bytes.Equal(t, []byte(`""`)) {
+		return nil, nil
+	}
+	var r struct {
+		MmX   *float64 `json:"mm_x"`
+		MmY   *float64 `json:"mm_y"`
+		Floor *int     `json:"floor"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(t))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return nil, fmt.Errorf(`coords must be {"mm_x", "mm_y", "floor"} or absent: %w`, err)
+	}
+	if r.MmX == nil || r.MmY == nil || r.Floor == nil {
+		return nil, fmt.Errorf(`coords needs all of "mm_x", "mm_y" and "floor"`)
+	}
+	return &Coords{MmX: *r.MmX, MmY: *r.MmY, Floor: *r.Floor}, nil
 }
 
 // ChannelMap is an ordered name -> bit-depth map. The JSON key order *is* the
