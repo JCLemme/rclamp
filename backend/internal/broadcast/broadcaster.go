@@ -317,7 +317,7 @@ func (b *Station) worker(ctx context.Context, o *Broadcaster) {
 		var frames [][]byte
 		for i := 0; i < len(entries); i += radio.MaxEntriesPerPacket {
 			j := min(i+radio.MaxEntriesPerPacket, len(entries))
-			frames = append(frames, radio.BuildLightUpdateV2(entries[i:j]))
+			frames = append(frames, radio.BuildLemtoneUpdate(entries[i:j]))
 		}
 		if len(b.Relays) > 0 {
 			// One 33-byte frame carries every relay's state. Relays fall back to

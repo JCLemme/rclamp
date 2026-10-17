@@ -13,8 +13,8 @@ import (
 )
 
 const sceneTestConfig = `{"id_width":1,"light_types":[
-  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-  {"name":"par30","channels":{"brightness":8}}],
+  {"name":"br30","channels":["red","green","blue","cold","warm"]},
+  {"name":"par30","channels":["brightness"]}],
  "lights":[
   {"id":1,"type":"br30"},
   {"id":33,"type":"par30"}]}`
@@ -275,13 +275,13 @@ func TestHandleStateRespPersistsUntouched(t *testing.T) {
 	// Seed the node's input (box 0 = roomtone) with a multi-light state: the
 	// "other room" light 33 is on and must not be darkened by a light-1 delta.
 	m.boxes[0].Set(&state.State{InitialTime: 42, Lights: []state.LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100, "blue": 50, "cold": 30, "warm": 20}},
-		{ID: 33, Channels: map[string]uint8{"brightness": 250}},
+		{ID: 1, Channels: map[string]float32{"red": 200, "green": 100, "blue": 50, "cold": 30, "warm": 20}},
+		{ID: 33, Channels: map[string]float32{"brightness": 250}},
 	}})
 
 	// Shader returns a delta touching only light 1's red channel.
 	delta := &state.State{InitialTime: 42, Lights: []state.LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 7}},
+		{ID: 1, Channels: map[string]float32{"red": 7}},
 	}}
 	payload, err := m.packState(delta)
 	if err != nil {
@@ -299,21 +299,21 @@ func TestHandleStateRespPersistsUntouched(t *testing.T) {
 	if len(out.Lights) != 2 {
 		t.Fatalf("output lights = %d, want 2 (complete)", len(out.Lights))
 	}
-	byID := map[int]map[string]uint8{}
+	byID := map[int]map[string]float32{}
 	for _, ls := range out.Lights {
 		byID[ls.ID] = ls.Channels
 	}
 	// Light 1: explicit delta wins; untouched channels inherit the input.
 	l1 := byID[1]
 	if l1["red"] != 7 {
-		t.Fatalf("light1 red = %d, want 7 (delta must win)", l1["red"])
+		t.Fatalf("light1 red = %v, want 7 (delta must win)", l1["red"])
 	}
 	if l1["green"] != 100 || l1["blue"] != 50 || l1["cold"] != 30 || l1["warm"] != 20 {
 		t.Fatalf("light1 untouched channels not persisted: %v", l1)
 	}
 	// Light 33 (the "other room"): entirely untouched -> must be unchanged.
 	if byID[33]["brightness"] != 250 {
-		t.Fatalf("light33 brightness = %d, want 250 (must persist)", byID[33]["brightness"])
+		t.Fatalf("light33 brightness = %v, want 250 (must persist)", byID[33]["brightness"])
 	}
 }
 
@@ -342,7 +342,7 @@ func TestMailboxLatestValue(t *testing.T) {
 // TestPackState wraps a complete state through the layout codec.
 func TestPackState(t *testing.T) {
 	m := sceneTestManager(t)
-	st := &state.State{InitialTime: 11, Lights: []state.LightState{{ID: 1, Channels: map[string]uint8{"red": 7}}}}
+	st := &state.State{InitialTime: 11, Lights: []state.LightState{{ID: 1, Channels: map[string]float32{"red": 7}}}}
 	b, err := m.packState(st)
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func TestPackState(t *testing.T) {
 		t.Fatal(err)
 	}
 	if back.Lights[0].Channels["red"] != 7 {
-		t.Fatalf("roundtrip red = %d", back.Lights[0].Channels["red"])
+		t.Fatalf("roundtrip red = %v", back.Lights[0].Channels["red"])
 	}
 }
 
@@ -406,7 +406,7 @@ func TestGetShader(t *testing.T) {
 // template (not a script) for GET /v1/shader/0.
 func TestSnapshotRoomtoneTemplate(t *testing.T) {
 	m := sceneTestManager(t)
-	m.RoomTone().Merge(&room.Template{Lights: map[int]map[string]uint8{1: {"red": 1}}})
+	m.RoomTone().Merge(&room.Template{Lights: map[int]map[string]float32{1: {"red": 1}}})
 	d, _ := m.GetShader(0)
 	if d.Type != TypeRoomtone {
 		t.Fatalf("roomtone type = %q, want %q", d.Type, TypeRoomtone)

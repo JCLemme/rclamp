@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // FormatRev is the packed-state payload revision magic (§7.3). Bumping it is
@@ -30,7 +31,7 @@ type ChannelSet struct {
 	Order map[string]int
 }
 
-func (cs ChannelSet) mask(channels map[string]uint8) uint8 {
+func (cs ChannelSet) mask(channels map[string]float32) uint8 {
 	var m uint8
 	for _, name := range cs.Names {
 		if _, ok := channels[name]; ok {
@@ -63,10 +64,12 @@ func LayoutFromConfig(c *Config) *Layout {
 	return l
 }
 
-// LightState is one light's channel-name -> 8-bit value map.
+// LightState is one light's channel-name -> value map. Values are whatever the
+// shaders made them: nothing in the pipeline clamps or rescales them (§7.4);
+// only a sink maps them onto what its device can do.
 type LightState struct {
 	ID       int
-	Channels map[string]uint8
+	Channels map[string]float32
 }
 
 // State is the full light state flowing through the pipeline. A State that
@@ -82,10 +85,10 @@ type State struct {
 // NewBlankState builds a complete state where every layout light/channel is
 // present. Channel names in global are applied to every light that defines
 // them; unnamed channels default to 0. Per-light overrides supersede.
-func NewBlankState(cfg *Config, initialTime int64, global map[string]uint8, perLight map[int]map[string]uint8) *State {
+func NewBlankState(cfg *Config, initialTime int64, global map[string]float32, perLight map[int]map[string]float32) *State {
 	s := &State{InitialTime: initialTime}
 	for _, lc := range cfg.Lights {
-		ls := LightState{ID: lc.ID, Channels: make(map[string]uint8, len(lc.Channels.Names))}
+		ls := LightState{ID: lc.ID, Channels: make(map[string]float32, len(lc.Channels.Names))}
 		for _, name := range lc.Channels.Names {
 			ls.Channels[name] = 0
 		}
@@ -122,11 +125,11 @@ func Complete(s *State, layout *Layout) {
 		if !ok {
 			continue
 		}
-		var ch map[string]uint8
+		var ch map[string]float32
 		if i, ok := byID[id]; ok {
 			ch = s.Lights[i].Channels
 		}
-		ls := LightState{ID: id, Channels: make(map[string]uint8, len(cs.Names))}
+		ls := LightState{ID: id, Channels: make(map[string]float32, len(cs.Names))}
 		for _, name := range cs.Names {
 			if ch != nil {
 				if v, ok := ch[name]; ok {
@@ -159,7 +162,7 @@ func Merge(s *State, base *State, layout *Layout) {
 	for i, ls := range s.Lights {
 		byID[ls.ID] = i
 	}
-	baseMap := make(map[int]map[string]uint8, len(layout.IDOrder))
+	baseMap := make(map[int]map[string]float32, len(layout.IDOrder))
 	if base != nil {
 		for _, ls := range base.Lights {
 			baseMap[ls.ID] = ls.Channels
@@ -175,7 +178,7 @@ func Merge(s *State, base *State, layout *Layout) {
 		if i, ok := byID[id]; ok {
 			// Touched: fresh map, delta over base over zero.
 			over := s.Lights[i].Channels
-			ch := make(map[string]uint8, len(cs.Names))
+			ch := make(map[string]float32, len(cs.Names))
 			for _, name := range cs.Names {
 				if v, ok := over[name]; ok {
 					ch[name] = v
@@ -195,7 +198,7 @@ func Merge(s *State, base *State, layout *Layout) {
 			ordered = append(ordered, LightState{ID: id, Channels: prev})
 		} else {
 			// Nowhere in base: default to zero.
-			ch := make(map[string]uint8, len(cs.Names))
+			ch := make(map[string]float32, len(cs.Names))
 			for _, name := range cs.Names {
 				ch[name] = 0
 			}
@@ -213,9 +216,11 @@ func Merge(s *State, base *State, layout *Layout) {
 func (s *State) ToJSObject(layout *Layout) map[string]any {
 	lights := make([]map[string]any, 0, len(s.Lights))
 	for _, ls := range s.Lights {
+		// float32 values marshal as their shortest decimal, so a shader that
+		// wrote 0.8 reads back 0.8, not 0.800000011920929.
 		ch := make(map[string]any, len(ls.Channels))
 		for name, v := range ls.Channels {
-			ch[name] = int(v)
+			ch[name] = v
 		}
 		lights = append(lights, map[string]any{
 			"id":       ls.ID,
@@ -256,8 +261,8 @@ func Pack(s *State, layout *Layout) ([]byte, error) {
 		}
 		buf = append(buf, cs.mask(ls.Channels))
 		for _, name := range cs.Names {
-			if _, ok := ls.Channels[name]; ok {
-				buf = append(buf, ls.Channels[name])
+			if v, ok := ls.Channels[name]; ok {
+				buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(v))
 			}
 		}
 		n++
@@ -309,23 +314,23 @@ func Unpack(buf []byte, layout *Layout) (*State, error) {
 		if !ok {
 			for b := range 8 {
 				if mask&(1<<b) != 0 {
-					off++
+					off += 4
 				}
 			}
 			continue
 		}
-		ls := LightState{ID: id, Channels: make(map[string]uint8, len(cs.Names))}
+		ls := LightState{ID: id, Channels: make(map[string]float32, len(cs.Names))}
 		for b := range 8 {
 			if mask&(1<<b) == 0 {
 				continue
 			}
-			if off >= len(buf) {
+			if off+4 > len(buf) {
 				return nil, fmt.Errorf("truncated channel value for light %d", id)
 			}
 			if b < len(cs.Names) {
-				ls.Channels[cs.Names[b]] = buf[off]
+				ls.Channels[cs.Names[b]] = math.Float32frombits(binary.LittleEndian.Uint32(buf[off:]))
 			}
-			off++
+			off += 4
 		}
 		s.Lights = append(s.Lights, ls)
 	}

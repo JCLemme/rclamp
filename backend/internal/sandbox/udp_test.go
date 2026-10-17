@@ -355,7 +355,7 @@ function update(prev, current_time, initial_time) {
 	// evicted, and the shader never drained more than queue+1 (a ±1 beat can
 	// let one drain land mid-flood; the ring itself never exceeds cap).
 	deadline := time.Now().Add(8 * time.Second)
-	var red, green, blue uint8
+	var red, green, blue float32
 	for {
 		st := commit()
 		if st != nil && len(st.Lights) > 0 {
@@ -366,12 +366,12 @@ function update(prev, current_time, initial_time) {
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("flood never converged: r=%d g=%d b=%d", red, green, blue)
+			t.Fatalf("flood never converged: r=%v g=%v b=%v", red, green, blue)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 	if green != 99 || int(red)+int(blue) != 100 || red > 17 || blue < 83 {
-		t.Fatalf("flood accounting wrong: got=%d last=%d dropped=%d", red, green, blue)
+		t.Fatalf("flood accounting wrong: got=%v last=%v dropped=%v", red, green, blue)
 	}
 	// The sandbox must still be alive and coherent after the flood.
 	waitStatus(t, br, 3*time.Second)

@@ -38,7 +38,7 @@ import (
 // sceneTestConfig.
 func jitterConfig() []byte {
 	var b strings.Builder
-	b.WriteString(`{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}],"lights":[`)
+	b.WriteString(`{"id_width":1,"light_types":[{"name":"br30","channels":["red","green","blue","cold","warm"]}],"lights":[`)
 	for i := 1; i <= 128; i++ {
 		if i > 1 {
 			b.WriteByte(',')

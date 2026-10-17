@@ -1,70 +1,84 @@
 package sink
 
 import (
+	"math"
 	"testing"
 
 	"arclamp/internal/broadcast"
 	"arclamp/internal/state"
 )
 
-func TestMapStateRGBCW(t *testing.T) {
+func TestMapStateLemtone(t *testing.T) {
 	st := &state.State{Lights: []state.LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 10, "green": 20, "blue": 30, "cold": 40, "warm": 50}},
+		{ID: 1, Channels: map[string]float32{"a": 0.069, "b": 0.147, "brightness": 0.8, "fidelity": 0.5}},
 	}}
-	updates := mapState(st)
-	c, ok := updates[broadcast.LightID("1")]
+	got, ok := mapState(st)[broadcast.LightID("1")]
 	if !ok {
-		t.Fatalf("light 1 not mapped: %v", updates)
+		t.Fatal("light 1 not mapped")
 	}
-	if c.R != 10 || c.G != 20 || c.B != 30 || c.CW != 40 || c.WW != 50 {
-		t.Fatalf("color = %+v", c)
+	if want := (broadcast.Lemtone{A: 0.069, B: 0.147, Lm: 800, F: 0.5}); got != want {
+		t.Fatalf("value = %+v, want %+v", got, want)
 	}
 }
 
-func TestMapStateSkipsNonRGBCW(t *testing.T) {
+// TestMapStatePassesOutOfRange: the sink hands values on as the shaders left
+// them, scaled to lumens; fitting them to the wire is the encoder's job.
+func TestMapStatePassesOutOfRange(t *testing.T) {
 	st := &state.State{Lights: []state.LightState{
-		{ID: 57, Channels: map[string]uint8{"brightness": 200}},
-		{ID: 1, Channels: map[string]uint8{"red": 5, "green": 6, "blue": 7}},
+		{ID: 1, Channels: map[string]float32{"a": -2, "b": 3, "brightness": 7.5, "fidelity": 4}},
 	}}
-	updates := mapState(st)
-	if _, ok := updates[broadcast.LightID("57")]; ok {
-		t.Fatalf("brightness-only light must be skipped: %v", updates)
+	if got, want := mapState(st)["1"], (broadcast.Lemtone{A: -2, B: 3, Lm: 7500, F: 4}); got != want {
+		t.Fatalf("value = %+v, want %+v", got, want)
 	}
-	if _, ok := updates[broadcast.LightID("1")]; !ok {
-		t.Fatalf("RGBCW-ish light must be mapped: %v", updates)
+}
+
+func TestMapStateDefaults(t *testing.T) {
+	// No a/b: white. No fidelity: 1, all from the white LEDs.
+	st := &state.State{Lights: []state.LightState{
+		{ID: 2, Channels: map[string]float32{"brightness": 0.3}},
+	}}
+	if got, want := mapState(st)["2"], (broadcast.Lemtone{Lm: 300, F: 1}); got != want {
+		t.Fatalf("value = %+v, want %+v", got, want)
+	}
+}
+
+func TestMapStateSkipsLightsWithoutBrightness(t *testing.T) {
+	st := &state.State{Lights: []state.LightState{
+		{ID: 1, Channels: map[string]float32{"a": 0.1, "b": 0.1}},
+		{ID: 2, Channels: map[string]float32{"red": 1}},
+	}}
+	if updates := mapState(st); len(updates) != 0 {
+		t.Fatalf("lights without brightness must be skipped: %v", updates)
 	}
 }
 
 func TestMapStateSkipsOversizeID(t *testing.T) {
-	// id 300 exceeds the uint8 bulb-id range; must be dropped even with colours.
+	// id 300 exceeds the uint8 bulb-id range; must be dropped.
 	st := &state.State{Lights: []state.LightState{
-		{ID: 300, Channels: map[string]uint8{"red": 1, "green": 2, "blue": 3}},
+		{ID: 300, Channels: map[string]float32{"brightness": 1}},
 	}}
 	if updates := mapState(st); len(updates) != 0 {
 		t.Fatalf("id > 255 must be skipped: %v", updates)
 	}
 }
 
-func TestMapColdToCW(t *testing.T) {
-	// Confirm the locked colour mapping: cold->CW, warm->WW.
-	st := &state.State{Lights: []state.LightState{
-		{ID: 9, Channels: map[string]uint8{"cold": 128}},
-	}}
-	c := mapState(st)[broadcast.LightID("9")]
-	if c.CW != 128 || c.WW != 0 {
-		t.Fatalf("cold should map to CW: %+v", c)
-	}
-}
-
 func TestMapRelaysThreshold(t *testing.T) {
 	st := &state.State{Lights: []state.LightState{
-		{ID: 64, Channels: map[string]uint8{"brightness": 128}},
-		{ID: 65, Channels: map[string]uint8{"brightness": 127}},
-		{ID: 1, Channels: map[string]uint8{"warm": 255}}, // no brightness: not a relay
-		{ID: 300, Channels: map[string]uint8{"brightness": 255}},
+		{ID: 64, Channels: map[string]float32{"brightness": 0.4}},
+		{ID: 65, Channels: map[string]float32{"brightness": 0.39}},
+		{ID: 66, Channels: map[string]float32{"brightness": 3}},
+		{ID: 67, Channels: map[string]float32{"brightness": float32(math.NaN())}},
+		{ID: 1, Channels: map[string]float32{"a": 1}}, // no brightness: not a relay
+		{ID: 300, Channels: map[string]float32{"brightness": 1}},
 	}}
 	got := mapRelays(st)
-	if len(got) != 2 || !got["64"] || got["65"] {
-		t.Fatalf("relays = %v, want 64 on, 65 off, nothing else", got)
+	want := map[broadcast.LightID]bool{"64": true, "65": false, "66": true, "67": false}
+	if len(got) != len(want) {
+		t.Fatalf("relays = %v, want %v", got, want)
+	}
+	for id, on := range want {
+		if got[id] != on {
+			t.Fatalf("relays = %v, want %v", got, want)
+		}
 	}
 }

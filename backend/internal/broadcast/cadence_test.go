@@ -74,7 +74,7 @@ func TestWorkerMetronome(t *testing.T) {
 	go st.worker(ctx, o)
 
 	// First burst: 5 packets, ~2 ms spacing, bounded duration.
-	o.SetLights(map[LightID]Color{"1": {R: 255}})
+	o.SetLights(map[LightID]Lemtone{"1": {Lm: 1000, F: 1}})
 
 	deadline := time.Now().Add(2 * time.Second)
 	for fw.count() < 5 {
@@ -87,7 +87,7 @@ func TestWorkerMetronome(t *testing.T) {
 
 	// Second burst after another state change re-anchors from the new wake.
 	time.Sleep(20 * time.Millisecond)
-	o.SetLights(map[LightID]Color{"1": {R: 128}})
+	o.SetLights(map[LightID]Lemtone{"1": {Lm: 500, F: 1}})
 
 	deadline = time.Now().Add(2 * time.Second)
 	for fw.count() < 10 {

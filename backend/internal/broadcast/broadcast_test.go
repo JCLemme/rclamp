@@ -9,18 +9,18 @@ func TestSetLightsAndSnapshot(t *testing.T) {
 	st := &Station{Name: "a", Bulbs: []BulbBinding{{Light: "1", ID: 1}, {Light: "2", ID: 2}}}
 	o := New([]*Station{st})
 
-	o.SetLights(map[LightID]Color{
-		"1": {R: 9, G: 8, B: 7, WW: 6, CW: 5},
-		"2": {R: 1, G: 2, B: 3, WW: 4, CW: 0},
+	o.SetLights(map[LightID]Lemtone{
+		"1": {A: 0.07, B: 0.15, Lm: 800, F: 1},
+		"2": {A: -0.1, B: 0.2, Lm: 30, F: 0},
 	})
 	entries := o.snapshot(st.currentBulbs())
 	if len(entries) != 2 {
 		t.Fatalf("entries = %d", len(entries))
 	}
-	if entries[0].ID != 1 || entries[0].Color != (Color{R: 9, G: 8, B: 7, WW: 6, CW: 5}) {
+	if entries[0].ID != 1 || entries[0].Value != (Lemtone{A: 0.07, B: 0.15, Lm: 800, F: 1}) {
 		t.Fatalf("entry[0] = %+v", entries[0])
 	}
-	if entries[1].Color != (Color{R: 1, G: 2, B: 3, WW: 4, CW: 0}) {
+	if entries[1].Value != (Lemtone{A: -0.1, B: 0.2, Lm: 30, F: 0}) {
 		t.Fatalf("entry[1] = %+v", entries[1])
 	}
 }

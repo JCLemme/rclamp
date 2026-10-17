@@ -19,8 +19,8 @@ func TestLogSinkEmitsJSON(t *testing.T) {
 	st := &state.State{
 		InitialTime: 1710000000000,
 		Lights: []state.LightState{
-			{ID: 1, Channels: map[string]uint8{"red": 1, "warm": 255}},
-			{ID: 33, Channels: map[string]uint8{"brightness": 128}},
+			{ID: 1, Channels: map[string]float32{"red": 1, "warm": 255}},
+			{ID: 33, Channels: map[string]float32{"brightness": 128}},
 		},
 	}
 	l.emit(st)
@@ -44,9 +44,10 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// TestOnThreshold ensures the relay on/off cut is at brightness >= 128.
+// TestOnThreshold ensures the relay on/off cut is at brightness >= 0.4
+// (400 lm), until the old bulbs are measured.
 func TestOnThreshold(t *testing.T) {
-	if OnThreshold != 128 {
-		t.Fatalf("OnThreshold = %d, want 128", OnThreshold)
+	if OnThreshold != 0.4 {
+		t.Fatalf("OnThreshold = %v, want 0.4", OnThreshold)
 	}
 }

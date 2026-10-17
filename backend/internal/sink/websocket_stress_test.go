@@ -118,7 +118,7 @@ func runSink(t *testing.T, s *WebSocketSink) (chan *state.State, context.CancelF
 func stressState(marker int64) *state.State {
 	return &state.State{
 		InitialTime: marker,
-		Lights:      []state.LightState{{ID: 1, Channels: map[string]uint8{"red": uint8(marker)}}},
+		Lights:      []state.LightState{{ID: 1, Channels: map[string]float32{"red": float32(uint8(marker))}}},
 	}
 }
 

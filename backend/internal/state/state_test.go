@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,8 +15,8 @@ func testConfig(t *testing.T) *Config {
 	raw := `{
   "id_width": 1,
   "light_types": [
-    { "name": "br30", "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
-    { "name": "par30", "channels": { "brightness":8 } }
+    { "name": "br30", "channels": ["red","green","blue","cold","warm"] },
+    { "name": "par30", "channels": ["brightness"] }
   ],
   "lights": [
     { "id": 1, "type": "br30" },
@@ -31,7 +32,7 @@ func testConfig(t *testing.T) *Config {
 
 func TestConfigChannelOrderPreserved(t *testing.T) {
 	var c Config
-	b := []byte(`{"id_width":1,"light_types":[{"name":"x","channels":{"cold":8,"warm":8,"red":8}}],"lights":[{"id":5,"type":"x"}]}`)
+	b := []byte(`{"id_width":1,"light_types":[{"name":"x","channels":["cold","warm","red"]}],"lights":[{"id":5,"type":"x"}]}`)
 	c.UnmarshalJSON(b)
 	lc := c.Lights[0]
 	want := []string{"cold", "warm", "red"}
@@ -40,8 +41,20 @@ func TestConfigChannelOrderPreserved(t *testing.T) {
 			t.Fatalf("order[%d] = %v, want %v", i, lc.Channels.Names[i], n)
 		}
 	}
-	if lc.Channels.Depth["warm"] != 8 {
-		t.Fatalf("depth warm=%d", lc.Channels.Depth["warm"])
+}
+
+func TestConfigRejectsBadChannelLists(t *testing.T) {
+	for name, channels := range map[string]string{
+		"old depth map": `{"red":8}`,
+		"duplicate":     `["a","a"]`,
+		"empty name":    `["a",""]`,
+		"not strings":   `[1,2]`,
+	} {
+		var c Config
+		b := []byte(`{"id_width":1,"light_types":[{"name":"x","channels":` + channels + `}],"lights":[{"id":5,"type":"x"}]}`)
+		if err := json.Unmarshal(b, &c); err == nil {
+			t.Errorf("%s: channels %s accepted, want an error", name, channels)
+		}
 	}
 }
 
@@ -50,8 +63,8 @@ func TestPackUnpackGolden(t *testing.T) {
 	s := &State{
 		InitialTime: 1710000000000,
 		Lights: []LightState{
-			{ID: 1, Channels: map[string]uint8{"red": 1, "blue": 255, "warm": 128}},
-			{ID: 33, Channels: map[string]uint8{"brightness": 200}},
+			{ID: 1, Channels: map[string]float32{"red": 1, "blue": -0.25, "warm": 3.5}},
+			{ID: 33, Channels: map[string]float32{"brightness": 0.4}},
 		},
 	}
 	got, err := Pack(s, layout)
@@ -66,10 +79,13 @@ func TestPackUnpackGolden(t *testing.T) {
 	binary.LittleEndian.PutUint16(h[8:], 2) // light_count
 	binary.LittleEndian.PutUint16(h[10:], FormatRev)
 	want = append(want, h...)
-	// light 1: id=1, chan_mask = red(0)|blue(2)|warm(4) = 1+4+16 = 0b00010101
-	want = append(want, 1, 0b00010101, 1, 255, 128)
-	// light 33: id=33, chan_mask bit0 = 1, brightness=200
-	want = append(want, 33, 0b00000001, 200)
+	f32 := func(v float32) []byte { return binary.LittleEndian.AppendUint32(nil, math.Float32bits(v)) }
+	// light 1: id=1, chan_mask = red(0)|blue(2)|warm(4) = 1+4+16 = 0b00010101,
+	// then each value as a little-endian float32, in channel order
+	want = append(want, 1, 0b00010101)
+	want = append(append(append(want, f32(1)...), f32(-0.25)...), f32(3.5)...)
+	// light 33: id=33, chan_mask bit0 = 1, brightness=0.4
+	want = append(append(want, 33, 0b00000001), f32(0.4)...)
 
 	if !bytes.Equal(got, want) {
 		t.Fatalf("pack mismatch\n got %v\nwant %v", got, want)
@@ -85,10 +101,10 @@ func TestPackUnpackGolden(t *testing.T) {
 	if len(back.Lights) != 2 {
 		t.Fatalf("lights %d", len(back.Lights))
 	}
-	if back.Lights[0].Channels["red"] != 1 || back.Lights[0].Channels["blue"] != 255 || back.Lights[0].Channels["warm"] != 128 {
+	if back.Lights[0].Channels["red"] != 1 || back.Lights[0].Channels["blue"] != -0.25 || back.Lights[0].Channels["warm"] != 3.5 {
 		t.Fatalf("light1 channels %v", back.Lights[0].Channels)
 	}
-	if back.Lights[1].Channels["brightness"] != 200 {
+	if back.Lights[1].Channels["brightness"] != 0.4 {
 		t.Fatalf("light2 brightness %v", back.Lights[1].Channels)
 	}
 }
@@ -96,31 +112,31 @@ func TestPackUnpackGolden(t *testing.T) {
 func TestCompleteFillsDefaults(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
 	st := &State{InitialTime: 9}
-	st.Lights = append(st.Lights, LightState{ID: 1, Channels: map[string]uint8{"red": 7}})
-	st.Lights = append(st.Lights, LightState{ID: 99, Channels: map[string]uint8{"red": 1}}) // unknown, dropped
+	st.Lights = append(st.Lights, LightState{ID: 1, Channels: map[string]float32{"red": 7}})
+	st.Lights = append(st.Lights, LightState{ID: 99, Channels: map[string]float32{"red": 1}}) // unknown, dropped
 	Complete(st, layout)
 	if len(st.Lights) != 3 {
 		t.Fatalf("want 3 lights, got %d", len(st.Lights))
 	}
 	if st.Lights[0].Channels["red"] != 7 || st.Lights[0].Channels["green"] != 0 {
-		t.Fatalf("light1 red/green = %d/%d", st.Lights[0].Channels["red"], st.Lights[0].Channels["green"])
+		t.Fatalf("light1 red/green = %v/%v", st.Lights[0].Channels["red"], st.Lights[0].Channels["green"])
 	}
 	if st.Lights[2].Channels["brightness"] != 0 {
-		t.Fatalf("par brightness=%d want 0", st.Lights[2].Channels["brightness"])
+		t.Fatalf("par brightness=%v want 0", st.Lights[2].Channels["brightness"])
 	}
 }
 func TestMergePersistsUntouched(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
 	base := &State{
 		Lights: []LightState{
-			{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100, "blue": 50, "cold": 25, "warm": 12}},
-			{ID: 2, Channels: map[string]uint8{"red": 201, "green": 101, "blue": 51, "cold": 26, "warm": 13}},
-			{ID: 33, Channels: map[string]uint8{"brightness": 88}},
+			{ID: 1, Channels: map[string]float32{"red": 200, "green": 100, "blue": 50, "cold": 25, "warm": 12}},
+			{ID: 2, Channels: map[string]float32{"red": 201, "green": 101, "blue": 51, "cold": 26, "warm": 13}},
+			{ID: 33, Channels: map[string]float32{"brightness": 88}},
 		},
 	}
 	// Delta touches only light 1's red channel.
 	st2 := &State{InitialTime: 9, Lights: []LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 7}},
+		{ID: 1, Channels: map[string]float32{"red": 7}},
 	}}
 	Merge(st2, base, layout)
 	if st2.InitialTime != 9 {
@@ -134,7 +150,7 @@ func TestMergePersistsUntouched(t *testing.T) {
 		t.Fatalf("light order broke: want id 1, got %d", l1.ID)
 	}
 	if l1.Channels["red"] != 7 {
-		t.Fatalf("light1 red = %d (delta must win)", l1.Channels["red"])
+		t.Fatalf("light1 red = %v (delta must win)", l1.Channels["red"])
 	}
 	if l1.Channels["green"] != 100 || l1.Channels["blue"] != 50 || l1.Channels["cold"] != 25 || l1.Channels["warm"] != 12 {
 		t.Fatalf("light1 untouched channels lost: %v", l1.Channels)
@@ -151,11 +167,11 @@ func TestMergePersistsUntouched(t *testing.T) {
 func TestMergeDeltaOverridesBase(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
 	base := &State{Lights: []LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100}},
-		{ID: 2, Channels: map[string]uint8{"red": 201}},
-		{ID: 33, Channels: map[string]uint8{"brightness": 88}},
+		{ID: 1, Channels: map[string]float32{"red": 200, "green": 100}},
+		{ID: 2, Channels: map[string]float32{"red": 201}},
+		{ID: 33, Channels: map[string]float32{"brightness": 88}},
 	}}
-	st := &State{Lights: []LightState{{ID: 1, Channels: map[string]uint8{"red": 0}}}}
+	st := &State{Lights: []LightState{{ID: 1, Channels: map[string]float32{"red": 0}}}}
 	Merge(st, base, layout)
 	if st.Lights[0].Channels["red"] != 0 {
 		t.Fatalf("explicit off did not override: %v", st.Lights[0].Channels)
@@ -168,8 +184,8 @@ func TestMergeDeltaOverridesBase(t *testing.T) {
 func TestMergeNilBaseDefaultsZero(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
 	st := &State{Lights: []LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 7}},
-		{ID: 99, Channels: map[string]uint8{"red": 1}}, // unknown, dropped
+		{ID: 1, Channels: map[string]float32{"red": 7}},
+		{ID: 99, Channels: map[string]float32{"red": 1}}, // unknown, dropped
 	}}
 	Merge(st, nil, layout)
 	if len(st.Lights) != 3 {
@@ -192,17 +208,17 @@ func TestMergeNilBaseDefaultsZero(t *testing.T) {
 func TestMergeSharesUntouchedBaseMaps(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
 	base := &State{Lights: []LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 200, "green": 100, "blue": 51}},
-		{ID: 2, Channels: map[string]uint8{"red": 201, "green": 101, "blue": 52}},
-		{ID: 33, Channels: map[string]uint8{"brightness": 88}},
+		{ID: 1, Channels: map[string]float32{"red": 200, "green": 100, "blue": 51}},
+		{ID: 2, Channels: map[string]float32{"red": 201, "green": 101, "blue": 52}},
+		{ID: 33, Channels: map[string]float32{"brightness": 88}},
 	}}
-	st := &State{Lights: []LightState{{ID: 1, Channels: map[string]uint8{"red": 7}}}}
+	st := &State{Lights: []LightState{{ID: 1, Channels: map[string]float32{"red": 7}}}}
 	// Snapshot map headers to compare identity after merge.
 	baseL2 := base.Lights[1].Channels
 	baseL33 := base.Lights[2].Channels
 	baseL1 := base.Lights[0].Channels
 	Merge(st, base, layout)
-	if !reflect.DeepEqual(st.Lights[0].Channels, map[string]uint8{"red": 7, "green": 100, "blue": 51, "cold": 0, "warm": 0}) {
+	if !reflect.DeepEqual(st.Lights[0].Channels, map[string]float32{"red": 7, "green": 100, "blue": 51, "cold": 0, "warm": 0}) {
 		t.Fatalf("touched light1 merged: %v", st.Lights[0].Channels)
 	}
 	// Untouched lights must alias the base maps (share, not copy).
@@ -227,9 +243,11 @@ func TestUnpackOversizeMask(t *testing.T) {
 	h[8] = 1 // light_count = 1
 	buf = append(buf, h...)
 	// light 1: 5 channels (red..warm). mask sets bit 0 (red) and bit 5 (beyond
-	// the light's 5 channels). The stray value byte must be skipped, not used
-	// as an index.
-	buf = append(buf, 1, 0b00100001, 7, 9)
+	// the light's 5 channels). The stray value must be skipped, not used as an
+	// index.
+	buf = append(buf, 1, 0b00100001)
+	buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(7))
+	buf = binary.LittleEndian.AppendUint32(buf, math.Float32bits(9))
 
 	st, err := Unpack(buf, layout)
 	if err != nil {
@@ -239,7 +257,7 @@ func TestUnpackOversizeMask(t *testing.T) {
 		t.Fatalf("lights = %d", len(st.Lights))
 	}
 	if st.Lights[0].Channels["red"] != 7 {
-		t.Fatalf("red = %d, want 7", st.Lights[0].Channels["red"])
+		t.Fatalf("red = %v, want 7", st.Lights[0].Channels["red"])
 	}
 	if _, ok := st.Lights[0].Channels["cold"]; ok {
 		t.Fatal("cold should not be set (bit 5 masked off)")
@@ -250,7 +268,7 @@ func TestUnpackOversizeMask(t *testing.T) {
 // rejected at config decode: chan_mask is 8 bits (format_rev 1), so a wider
 // channel set would overflow Pack (M2).
 func TestRejectTooManyChannels(t *testing.T) {
-	raw := `{"id_width":1,"light_types":[{"name":"x","channels":{"a":8,"b":8,"c":8,"d":8,"e":8,"f":8,"g":8,"h":8,"i":8}}],"lights":[{"id":1,"type":"x"}]}`
+	raw := `{"id_width":1,"light_types":[{"name":"x","channels":["a","b","c","d","e","f","g","h","i"]}],"lights":[{"id":1,"type":"x"}]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err == nil {
 		t.Fatal("expected error for 9-channel light")
@@ -259,13 +277,13 @@ func TestRejectTooManyChannels(t *testing.T) {
 
 // TestPackUnpackIDWidth2 exercises the 2-byte id-width path of the codec.
 func TestPackUnpackIDWidth2(t *testing.T) {
-	raw := `{"id_width":2,"light_types":[{"name":"x","channels":{"red":8,"blue":8}}],"lights":[{"id":300,"type":"x"}]}`
+	raw := `{"id_width":2,"light_types":[{"name":"x","channels":["red","blue"]}],"lights":[{"id":300,"type":"x"}]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		t.Fatal(err)
 	}
 	layout := LayoutFromConfig(&c)
-	s := &State{InitialTime: 5, Lights: []LightState{{ID: 300, Channels: map[string]uint8{"blue": 99}}}}
+	s := &State{InitialTime: 5, Lights: []LightState{{ID: 300, Channels: map[string]float32{"blue": 99}}}}
 	packed, err := Pack(s, layout)
 	if err != nil {
 		t.Fatal(err)
@@ -308,7 +326,7 @@ func TestUnpackTruncated(t *testing.T) {
 // the layout instead of corrupting the stream.
 func TestPackSkipsUnknownLight(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
-	s := &State{Lights: []LightState{{ID: 999, Channels: map[string]uint8{"red": 1}}}}
+	s := &State{Lights: []LightState{{ID: 999, Channels: map[string]float32{"red": 1}}}}
 	packed, err := Pack(s, layout)
 	if err != nil {
 		t.Fatal(err)
@@ -324,16 +342,16 @@ func TestPackSkipsUnknownLight(t *testing.T) {
 func TestNewBlankStateOverride(t *testing.T) {
 	cfg := testConfig(t)
 	s := NewBlankState(cfg, 7,
-		map[string]uint8{"red": 10},
-		map[int]map[string]uint8{1: {"red": 200}})
+		map[string]float32{"red": 10},
+		map[int]map[string]float32{1: {"red": 200}})
 	if s.InitialTime != 7 {
 		t.Fatalf("initial_time = %d", s.InitialTime)
 	}
 	if got := s.Lights[0].Channels["red"]; got != 200 {
-		t.Fatalf("light1 red = %d, want override 200", got)
+		t.Fatalf("light1 red = %v, want override 200", got)
 	}
 	if got := s.Lights[1].Channels["red"]; got != 10 {
-		t.Fatalf("light2 red = %d, want global 10", got)
+		t.Fatalf("light2 red = %v, want global 10", got)
 	}
 }
 
@@ -344,9 +362,9 @@ func TestNewBlankStateOverride(t *testing.T) {
 func TestPackCountsSerializedLights(t *testing.T) {
 	layout := LayoutFromConfig(testConfig(t))
 	s := &State{Lights: []LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 5}},
-		{ID: 999, Channels: map[string]uint8{"red": 9}}, // unknown, dropped
-		{ID: 33, Channels: map[string]uint8{"brightness": 7}},
+		{ID: 1, Channels: map[string]float32{"red": 5}},
+		{ID: 999, Channels: map[string]float32{"red": 9}}, // unknown, dropped
+		{ID: 33, Channels: map[string]float32{"brightness": 7}},
 	}}
 	packed, err := Pack(s, layout)
 	if err != nil {
@@ -371,8 +389,8 @@ func TestPackCountsSerializedLights(t *testing.T) {
 // the same type).
 func TestLightTypesResolveChannels(t *testing.T) {
 	raw := `{"id_width":1,"light_types":[
-	  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-	  {"name":"par30","channels":{"brightness":8}}],
+	  {"name":"br30","channels":["red","green","blue","cold","warm"]},
+	  {"name":"par30","channels":["brightness"]}],
 	 "lights":[
 	  {"id":1,"type":"br30","tags":["kitchen","pendant"],"coords":{"mm_x":2500,"mm_y":1000.5,"floor":5}},
 	  {"id":2,"type":"br30"},
@@ -388,9 +406,6 @@ func TestLightTypesResolveChannels(t *testing.T) {
 	wantNames := []string{"red", "green", "blue", "cold", "warm"}
 	if !reflect.DeepEqual(l1.Channels.Names, wantNames) {
 		t.Fatalf("br30 names = %v, want %v", l1.Channels.Names, wantNames)
-	}
-	if l1.Channels.Depth["cold"] != 8 || l1.Channels.Depth["warm"] != 8 {
-		t.Fatalf("br30 depths = %v", l1.Channels.Depth)
 	}
 	if want := []string{"kitchen", "pendant"}; !reflect.DeepEqual(l1.Tags, want) {
 		t.Fatalf("tags = %v, want %v", l1.Tags, want)
@@ -414,11 +429,10 @@ func TestLightTypesResolveChannels(t *testing.T) {
 	}
 	// The per-light copy must be independent of the type's and of other lights'.
 	l1.Channels.Names[0] = "RED"
-	l1.Channels.Depth["red"] = 16
-	if c.LightTypes[0].Channels.Depth["red"] != 8 {
+	if c.LightTypes[0].Channels.Names[0] != "red" {
 		t.Fatal("mutating a light mutated the type layout")
 	}
-	if c.Lights[1].Channels.Names[0] != "red" || c.Lights[1].Channels.Depth["red"] != 8 {
+	if c.Lights[1].Channels.Names[0] != "red" {
 		t.Fatal("mutating a light mutated a sibling light")
 	}
 }
@@ -426,7 +440,7 @@ func TestLightTypesResolveChannels(t *testing.T) {
 // TestRejectUnknownLightType ensures a light whose type names no entry in
 // light_types is rejected at config decode.
 func TestRejectUnknownLightType(t *testing.T) {
-	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[
+	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[
 	  {"id":1,"type":"br30"},
 	  {"id":2,"type":"par30"}]}`
 	var c Config
@@ -439,8 +453,8 @@ func TestRejectUnknownLightType(t *testing.T) {
 // are rejected at config decode.
 func TestRejectDuplicateLightType(t *testing.T) {
 	raw := `{"id_width":1,"light_types":[
-	  {"name":"br30","channels":{"red":8}},
-	  {"name":"br30","channels":{"blue":8}}],
+	  {"name":"br30","channels":["red"]},
+	  {"name":"br30","channels":["blue"]}],
 	 "lights":[]}`
 	var c Config
 	if err := json.Unmarshal([]byte(raw), &c); err == nil {
@@ -453,7 +467,7 @@ func TestRejectDuplicateLightType(t *testing.T) {
 // channels, so shaders cannot write these fields back (read-only by
 // construction).
 func TestToJSObjectEmitsMetadata(t *testing.T) {
-	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
+	raw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],
 	 "lights":[{"id":1,"type":"br30","tags":["kitchen"],"coords":{"mm_x":2500,"mm_y":1000,"floor":4}},
 	           {"id":2,"type":"br30"}]}`
 	var c Config
@@ -468,8 +482,8 @@ func TestToJSObjectEmitsMetadata(t *testing.T) {
 		t.Fatalf("layout coords[1] = %+v", layout.Coords[1])
 	}
 	st := &State{InitialTime: 5, Lights: []LightState{
-		{ID: 1, Channels: map[string]uint8{"red": 1}},
-		{ID: 2, Channels: map[string]uint8{"red": 2}},
+		{ID: 1, Channels: map[string]float32{"red": 1}},
+		{ID: 2, Channels: map[string]float32{"red": 2}},
 	}}
 	obj := st.ToJSObject(layout)
 	lights := obj["lights"].([]map[string]any)
@@ -513,7 +527,7 @@ func TestCoordsRejectsBadShapes(t *testing.T) {
 		`{"mm_x":1,"mm_y":2,"floor":4,"z":0}`,
 		`[1,2,4]`,
 	} {
-		raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
+		raw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],
 		 "lights":[{"id":7,"type":"br30","coords":` + coords + `}]}`
 		var c Config
 		err := json.Unmarshal([]byte(raw), &c)
@@ -527,7 +541,7 @@ func TestCoordsRejectsBadShapes(t *testing.T) {
 // checked against it, and every way a rail reference can be wrong.
 func TestRails(t *testing.T) {
 	load := func(rails, lights string) (*Config, error) {
-		raw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],
+		raw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],
 		 "rails":[` + rails + `],"lights":[` + lights + `]}`
 		var c Config
 		err := json.Unmarshal([]byte(raw), &c)

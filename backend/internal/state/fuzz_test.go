@@ -8,8 +8,8 @@ import (
 
 // fuzzLayout is the layout the fuzzer runs against: two lights, 1-byte ids.
 const fuzzLayoutJSON = `{"id_width":1,"light_types":[
-  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-  {"name":"par30","channels":{"brightness":8}}],
+  {"name":"br30","channels":["red","green","blue","cold","warm"]},
+  {"name":"par30","channels":["brightness"]}],
  "lights":[
   {"id":1,"type":"br30"},
   {"id":33,"type":"par30"}]}`
@@ -37,8 +37,8 @@ func FuzzUnpack(f *testing.F) {
 	valid, _ := Pack(&State{
 		InitialTime: 1710000000000,
 		Lights: []LightState{
-			{ID: 1, Channels: map[string]uint8{"red": 1, "green": 2, "blue": 3, "cold": 4, "warm": 5}},
-			{ID: 33, Channels: map[string]uint8{"brightness": 9}},
+			{ID: 1, Channels: map[string]float32{"red": 1, "green": 2, "blue": 3, "cold": 4, "warm": 5}},
+			{ID: 33, Channels: map[string]float32{"brightness": 9}},
 		},
 	}, layout)
 	f.Add(valid)

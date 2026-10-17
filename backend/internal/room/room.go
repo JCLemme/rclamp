@@ -4,6 +4,8 @@
 package room
 
 import (
+	"encoding/json"
+	"fmt"
 	"sync"
 
 	"arclamp/internal/state"
@@ -17,7 +19,31 @@ import (
 // an empty body changes nothing. There is no "all" key: a channel value for
 // every light is expressed by naming every light.
 type Template struct {
-	Lights map[int]map[string]uint8 `json:"lights"`
+	Lights map[int]map[string]float32 `json:"lights"`
+}
+
+// UnmarshalJSON reads a template, refusing null values: encoding/json would
+// otherwise read them as 0 and switch the light off. Other non-numbers fail
+// to decode on their own.
+func (t *Template) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Lights map[int]map[string]*float32 `json:"lights"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	t.Lights = make(map[int]map[string]float32, len(raw.Lights))
+	for id, ch := range raw.Lights {
+		m := make(map[string]float32, len(ch))
+		for name, v := range ch {
+			if v == nil {
+				return fmt.Errorf("light %d channel %q: null is not a number", id, name)
+			}
+			m[name] = *v
+		}
+		t.Lights[id] = m
+	}
+	return nil
 }
 
 // RoomTone lazily rebuilds a blank state from the current template each time
@@ -29,17 +55,28 @@ type RoomTone struct {
 	template *Template
 }
 
-// New creates a RoomTone for the given physical config with a default per-light
-// template: the room comes on as warm light at 80% (warm channel for color
-// lights, brightness for relay spotlights), so a fresh boot lit rather than
-// dark. 204 = round(0.8 * 255).
+// Default is the room tone a fresh boot comes on with, so the room is lit
+// rather than dark: 2800 K at 800 lm, built from the white LEDs. a and b are
+// the 2800 K point on the Planckian locus in OKLab at L = 1, computed as
+// Walter's Lemtone tool page does (its 2700 K lands on the firmware's golden
+// wire codes 1139 / 1616).
+var Default = map[string]float32{
+	"a":          0.069097,
+	"b":          0.146986,
+	"brightness": 0.8,
+	"fidelity":   1,
+}
+
+// New creates a RoomTone for the given physical config with the Default
+// template: every light gets each Default channel it has (a relay, with only
+// brightness, gets brightness).
 func New(cfg *state.Config) *RoomTone {
-	t := &Template{Lights: map[int]map[string]uint8{}}
+	t := &Template{Lights: map[int]map[string]float32{}}
 	for _, lc := range cfg.Lights {
-		m := map[string]uint8{}
+		m := map[string]float32{}
 		for _, name := range lc.Channels.Names {
-			if name == "warm" || name == "brightness" {
-				m[name] = 204
+			if v, ok := Default[name]; ok {
+				m[name] = v
 			}
 		}
 		if len(m) > 0 {
@@ -59,14 +96,14 @@ func (rt *RoomTone) Merge(t *Template) {
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	nt := &Template{Lights: make(map[int]map[string]uint8, len(rt.template.Lights)+len(t.Lights))}
+	nt := &Template{Lights: make(map[int]map[string]float32, len(rt.template.Lights)+len(t.Lights))}
 	for id, ch := range rt.template.Lights {
-		nt.Lights[id] = cloneU8(ch)
+		nt.Lights[id] = cloneChannels(ch)
 	}
 	for id, ch := range t.Lights {
 		m, ok := nt.Lights[id]
 		if !ok {
-			m = map[string]uint8{}
+			m = map[string]float32{}
 			nt.Lights[id] = m
 		}
 		for name, v := range ch {
@@ -80,9 +117,9 @@ func (rt *RoomTone) Merge(t *Template) {
 func (rt *RoomTone) Get() *Template {
 	rt.mu.RLock()
 	defer rt.mu.RUnlock()
-	nt := &Template{Lights: make(map[int]map[string]uint8, len(rt.template.Lights))}
+	nt := &Template{Lights: make(map[int]map[string]float32, len(rt.template.Lights))}
 	for k, v := range rt.template.Lights {
-		nt.Lights[k] = cloneU8(v)
+		nt.Lights[k] = cloneChannels(v)
 	}
 	return nt
 }
@@ -95,11 +132,11 @@ func (rt *RoomTone) State(initialTime int64) *state.State {
 	return state.NewBlankState(rt.cfg, initialTime, nil, rt.template.Lights)
 }
 
-func cloneU8(m map[string]uint8) map[string]uint8 {
+func cloneChannels(m map[string]float32) map[string]float32 {
 	if m == nil {
 		return nil
 	}
-	out := make(map[string]uint8, len(m))
+	out := make(map[string]float32, len(m))
 	for k, v := range m {
 		out[k] = v
 	}

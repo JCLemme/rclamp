@@ -3,19 +3,18 @@
   "light_types": [
     {
       "name": "br30",
-      "channels": {
-        "red": 8,
-        "green": 8,
-        "blue": 8,
-        "cold": 8,
-        "warm": 8
-      }
+      "channels": [
+        "a",
+        "b",
+        "brightness",
+        "fidelity"
+      ]
     },
     {
       "name": "par30",
-      "channels": {
-        "brightness": 8
-      }
+      "channels": [
+        "brightness"
+      ]
     }
   ],
   "lights": [

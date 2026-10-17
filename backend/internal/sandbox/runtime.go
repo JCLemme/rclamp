@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -68,6 +69,12 @@ type Runner struct {
 
 	updateFn *v8.Function
 	failed   bool
+
+	// Channel values update() returned that weren't numbers (NaN, Infinity,
+	// null, strings, ...): dropped, and reported at most once per
+	// badValueEvery so a broken shader can't flood the log at 100 Hz.
+	badValues   int
+	badValueLog time.Time
 
 	latest *state.State
 
@@ -542,9 +549,16 @@ func (r *Runner) tick(now time.Time) {
 	// the pipeline by construction (§7.4).
 	st := &state.State{InitialTime: initMS}
 	for _, l := range out.Lights {
-		ls := state.LightState{ID: l.ID, Channels: map[string]uint8{}}
-		for name, v := range l.Channels {
-			ls.Channels[name] = uint8(clamp8(v))
+		ls := state.LightState{ID: l.ID, Channels: map[string]float32{}}
+		for name, raw := range l.Channels {
+			v, ok := channelValue(raw)
+			if !ok {
+				// As if the shader hadn't set it: the channel keeps the value
+				// from below.
+				r.noteBadValue(l.ID, name, raw)
+				continue
+			}
+			ls.Channels[name] = v
 		}
 		st.Lights = append(st.Lights, ls)
 	}
@@ -560,21 +574,46 @@ type updateResult struct {
 	Lights []updateLight `json:"lights"`
 }
 type updateLight struct {
-	ID       int            `json:"id"`
-	Channels map[string]int `json:"channels"`
+	ID       int                        `json:"id"`
+	Channels map[string]json.RawMessage `json:"channels"`
 }
 
-// clamp8 bounds an update() channel value to the 8-bit channel range, so a
-// shader returning an out-of-range value degrades gracefully instead of
-// failing the whole tick.
-func clamp8(v int) int {
-	if v < 0 {
-		return 0
+// channelValue reads one update() channel value. Any finite number that fits
+// a float32 is kept as is, in or out of the channel's usual range (§7.4);
+// anything else isn't a value. JSON.stringify writes NaN and ±Infinity as
+// null, so they land here too.
+func channelValue(raw json.RawMessage) (float32, bool) {
+	// Unmarshal treats null as "leave f alone", which would read it as 0.
+	if strings.TrimSpace(string(raw)) == "null" {
+		return 0, false
 	}
-	if v > 255 {
-		return 255
+	var f float64
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return 0, false
 	}
-	return v
+	v := float32(f)
+	if math.IsInf(float64(v), 0) {
+		return 0, false // too big for a float32
+	}
+	return v, true
+}
+
+const badValueEvery = time.Second
+
+// noteBadValue reports a dropped channel value: the first right away, then at
+// most one summary per badValueEvery.
+func (r *Runner) noteBadValue(id int, name string, raw json.RawMessage) {
+	r.badValues++
+	if now := time.Now(); now.Sub(r.badValueLog) >= badValueEvery {
+		what := string(raw)
+		if strings.TrimSpace(what) == "null" {
+			what = "NaN, Infinity or null"
+		}
+		r.logErrorf("update(): light %d channel %q is %s, not a number; ignored (%d ignored since the last warning)",
+			id, name, what, r.badValues)
+		r.badValues = 0
+		r.badValueLog = now
+	}
 }
 
 func (r *Runner) updateFailure(err error) {

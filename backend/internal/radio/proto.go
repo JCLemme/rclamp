@@ -49,6 +49,7 @@ const (
 	tagPreciseLightUpdate = 0x02
 	tagLightUpdateV2      = 0x03
 	tagBulbCommand        = 0x04
+	tagLemtoneUpdate      = 0x07 // device-independent colour; each bulb solves its own PWM
 	tagRelaysUpdate       = 0x40 // relay devices: desired relay state, bitfield over all ids
 )
 
@@ -153,6 +154,116 @@ func BuildRelaysUpdate(on []uint8) []byte {
 	b[0] = tagRelaysUpdate
 	for _, id := range on {
 		b[1+id/8] |= 1 << (id % 8)
+	}
+	return b
+}
+
+// Lemtone is a device-independent light value (rc-bulb-firmware lemtone/):
+// colour as OKLab a and b at L = 1, luminous flux in lumens (0 or less is
+// off), and fidelity, 0 (unsaturated colours from RGB) to 1 (from the
+// whites). The bulb solves it into its own PWM.
+type Lemtone struct{ A, B, Lm, F float32 }
+
+// LemtoneEntry addresses one bulb in a 0x07 table.
+type LemtoneEntry struct {
+	ID    uint8
+	Value Lemtone
+}
+
+// The 0x07 value word (rc-bulb-firmware main/protocol.h): 11-bit a and b in
+// steps of 0.0008 around an offset, 12-bit log2 lumens at 160 codes per
+// doubling with code 2048 = 1 lm and 0 = off, and 6-bit fidelity.
+const (
+	ltABStep        = 0.0008
+	ltAOffset       = 1046
+	ltBOffset       = 1424
+	ltABMax         = 2047
+	ltLumZero       = 2048
+	ltLumPerOctave  = 160
+	ltLumMax        = 4095
+	ltFMax          = 63
+	ltBShift        = 11
+	ltLumShift      = 22
+	ltFShift        = 34
+	lemtoneWordSize = 5
+)
+
+// LemtoneWord encodes a value into the 40-bit word a 0x07 entry carries, as
+// the firmware's lt_word does (rc-bulb-firmware main/selftest.c). Values the
+// word can't hold are brought into range first: a colour outside the a/b box
+// moves straight toward white (a = b = 0) until it fits, which keeps its hue
+// (clamping a and b separately wouldn't: the box is lopsided); lumens and
+// fidelity clamp. Non-finite values never reach here from shaders, but are
+// handled anyway: NaN colour is white, NaN lumens is off, NaN fidelity is 1.
+func LemtoneWord(v Lemtone) uint64 {
+	a, b := fitAB(finiteOr(v.A, 0), finiteOr(v.B, 0))
+	ca := clampCode(math.Round(a/ltABStep)+ltAOffset, 0, ltABMax)
+	cb := clampCode(math.Round(b/ltABStep)+ltBOffset, 0, ltABMax)
+	var cl int
+	if lm := float64(v.Lm); lm > 0 { // NaN compares false: off
+		cl = clampCode(math.Round(math.Log2(lm)*ltLumPerOctave)+ltLumZero, 1, ltLumMax)
+	}
+	f := float64(v.F)
+	if math.IsNaN(f) {
+		f = 1
+	}
+	cf := clampCode(math.Round(f*ltFMax), 0, ltFMax)
+	return uint64(ca) | uint64(cb)<<ltBShift | uint64(cl)<<ltLumShift | uint64(cf)<<ltFShift
+}
+
+// The a/b range the word can hold.
+const (
+	ltAMin = -ltAOffset * ltABStep
+	ltAMax = (ltABMax - ltAOffset) * ltABStep
+	ltBMin = -ltBOffset * ltABStep
+	ltBMax = (ltABMax - ltBOffset) * ltABStep
+)
+
+// fitAB scales (a, b) toward (0, 0) just far enough to land inside the
+// encodable box.
+func fitAB(a, b float64) (float64, float64) {
+	t := 1.0
+	for _, lim := range []struct{ v, lo, hi float64 }{{a, ltAMin, ltAMax}, {b, ltBMin, ltBMax}} {
+		if lim.v > lim.hi {
+			t = min(t, lim.hi/lim.v)
+		} else if lim.v < lim.lo {
+			t = min(t, lim.lo/lim.v)
+		}
+	}
+	return a * t, b * t
+}
+
+func finiteOr(v float32, def float64) float64 {
+	f := float64(v)
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return def
+	}
+	return f
+}
+
+func clampCode(c float64, lo, hi int) int {
+	switch {
+	case c < float64(lo):
+		return lo
+	case c > float64(hi):
+		return hi
+	}
+	return int(c)
+}
+
+// BuildLemtoneUpdate builds the 0x07 LemtoneUpdate: tag, entry_count, then per
+// entry the bulb id and its 40-bit value word, little-endian. Up to
+// MaxEntriesPerPacket entries (2 + 11 * 6 = 68 bytes, inside the bulbs'
+// 70-byte limit); the first entry with a bulb's id wins.
+func BuildLemtoneUpdate(entries []LemtoneEntry) []byte {
+	b := make([]byte, 0, 2+len(entries)*(1+lemtoneWordSize))
+	b = append(b, tagLemtoneUpdate, byte(len(entries)))
+	for _, e := range entries {
+		w := LemtoneWord(e.Value)
+		b = append(b, e.ID)
+		for i := range lemtoneWordSize {
+			b = append(b, byte(w>>(8*i)))
+		}
 	}
 	return b
 }

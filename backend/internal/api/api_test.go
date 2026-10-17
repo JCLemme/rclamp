@@ -56,8 +56,8 @@ func newTestStore(t *testing.T) *auth.TokenStore {
 func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 	t.Helper()
 	cfgRaw := `{"id_width":1,"light_types":[
-      {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-      {"name":"par30","channels":{"brightness":8}}],
+      {"name":"br30","channels":["a","b","brightness","fidelity"]},
+      {"name":"par30","channels":["brightness"]}],
  "lights":[
       {"id":1,"type":"br30"},
       {"id":33,"type":"par30"}]}`
@@ -137,7 +137,7 @@ func TestAPIFlow(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("lights: %d", code)
 	}
-	if !strings.Contains(body, `"name":"red"`) || !strings.Contains(body, `"name":"green"`) {
+	if !strings.Contains(body, `"channels":["a","b","brightness","fidelity"]`) || !strings.Contains(body, `"channels":["brightness"]`) {
 		t.Fatalf("lights not ordered-channeled: %s", body)
 	}
 	if !strings.Contains(body, `"tags":[]`) || !strings.Contains(body, `"coords":null`) || !strings.Contains(body, `"rail":null`) {
@@ -194,8 +194,8 @@ func TestAPIFlow(t *testing.T) {
 	}
 
 	// roomtone template update (merge delta: one light, every channel)
-	code, body = do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"1":{"red":0,"green":0,"blue":0,"cold":255,"warm":255}}}`)
-	if code != 200 || !strings.Contains(body, `"cold":255`) {
+	code, body = do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"1":{"a":-0.02,"b":-0.08,"brightness":1.5,"fidelity":0.25}}}`)
+	if code != 200 || !strings.Contains(body, `"brightness":1.5`) || !strings.Contains(body, `"a":-0.02`) {
 		t.Fatalf("roomtone set: %d %s", code, body)
 	}
 
@@ -283,7 +283,7 @@ func TestCreateRequiresType(t *testing.T) {
 // empty allowlist = dev permissive "*", non-empty = echo an allowed origin,
 // and a disallowed origin gets no Allow-Origin header (M5).
 func TestCORSAllowlist(t *testing.T) {
-	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -357,7 +357,7 @@ func TestCORSAllowlist(t *testing.T) {
 // is unavailable (exit 2 / cannot start): the compile pre-check is best-effort,
 // the runtime heal path is the trust boundary (M6).
 func TestCheckBestEffort(t *testing.T) {
-	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -461,7 +461,7 @@ func TestModifiedByAtPopulated(t *testing.T) {
 // TestAuditLineHasTs ensures every audit line carries a §11 ts timestamp
 // (item 32).
 func TestAuditLineHasTs(t *testing.T) {
-	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -491,7 +491,7 @@ func TestAuditLineHasTs(t *testing.T) {
 }
 
 func TestHealthPayload(t *testing.T) {
-	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}}],"lights":[{"id":1,"type":"br30"}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red","green","blue","cold","warm"]}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -553,7 +553,7 @@ func TestHealthDryRun(t *testing.T) {
 // a full-access token, enforce mint permission (403 for a non-mint token), and
 // revoke-with-cascade over the API.
 func TestTokenAPI(t *testing.T) {
-	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":{"red":8}}],"lights":[{"id":1,"type":"br30"}]}`
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
@@ -637,8 +637,8 @@ func TestTokenAPI(t *testing.T) {
 // other light keeps its current template value.
 func TestRoomtoneMergePartial(t *testing.T) {
 	ts, _ := testServer(t)
-	// Default roomtone: warm 204 everywhere it exists. Tune only light 33.
-	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"33":{"brightness":100}}}`)
+	// Default roomtone: 2800 K at brightness 0.8. Tune only light 33.
+	code, body := do(t, ts, "PUT", "/v1/shader/0", `{"lights":{"33":{"brightness":0.1}}}`)
 	if code != http.StatusOK {
 		t.Fatalf("roomtone merge: %d %s", code, body)
 	}
@@ -646,10 +646,10 @@ func TestRoomtoneMergePartial(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("get roomtone: %d", code)
 	}
-	if !strings.Contains(body, `"brightness":100`) {
+	if !strings.Contains(body, `"brightness":0.1`) {
 		t.Fatalf("merged value missing: %s", body)
 	}
-	if !strings.Contains(body, `"warm":204`) {
+	if !strings.Contains(body, `"1":{"a":0.069097,"b":0.146986,"brightness":0.8,"fidelity":1}`) {
 		t.Fatalf("untouched light value not preserved: %s", body)
 	}
 }
@@ -678,7 +678,7 @@ func TestRoomtoneEmptyBodyNoop(t *testing.T) {
 func TestInvalidPathIDUnknown(t *testing.T) {
 	ts, _ := testServer(t)
 	_, before := do(t, ts, "GET", "/v1/shader/0", "")
-	put := `{"lights":{"1":{"cold":30}}}`
+	put := `{"lights":{"1":{"brightness":0.3}}}`
 	if code, _ := do(t, ts, "GET", "/v1/shader/abc", ""); code != http.StatusNotFound {
 		t.Fatalf("GET /v1/shader/abc = %d, want 404", code)
 	}
@@ -697,6 +697,21 @@ func TestInvalidPathIDUnknown(t *testing.T) {
 	_, after := do(t, ts, "GET", "/v1/shader/0", "")
 	if before != after {
 		t.Fatalf("invalid path id mutated roomtone\nbefore: %s\nafter: %s", before, after)
+	}
+}
+
+// TestRoomTemplateRejectsNonNumbers ensures PUT /v1/shader/0 rejects a value
+// that isn't a number, rather than storing it as 0.
+func TestRoomTemplateRejectsNonNumbers(t *testing.T) {
+	ts, _ := testServer(t)
+	_, before := do(t, ts, "GET", "/v1/shader/0", "")
+	for _, body := range []string{`{"lights":{"1":{"brightness":"bright"}}}`, `{"lights":{"1":{"brightness":null}}}`} {
+		if code, resp := do(t, ts, "PUT", "/v1/shader/0", body); code != http.StatusBadRequest {
+			t.Errorf("PUT roomtone %s: code=%d body=%s, want 400", body, code, resp)
+		}
+	}
+	if _, after := do(t, ts, "GET", "/v1/shader/0", ""); before != after {
+		t.Fatalf("rejected put changed roomtone\nbefore: %s\nafter: %s", before, after)
 	}
 }
 

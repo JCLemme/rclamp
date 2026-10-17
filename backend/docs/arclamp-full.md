@@ -205,17 +205,31 @@ Resource-server introspection: presented tokens are POSTed to the RC introspecti
 
 ### 4.1 Capability model
 
-The core abstraction is a **light** with a set of **channels**, each with a **bit depth**.
-This stays flexible for future bulbs (more channels, 16-bit per channel, non-RGBCW) while
-matching today's reality.
+The core abstraction is a **light** with a set of named **channels**, each a number
+(float32). Channels describe the light you want to see, not the hardware's drive values:
+each device renders them as best it can, so shaders don't need to know what a light is.
 
-Today's mapping (from spec):
+The channel vocabulary is **Lemtone** (canonical: rc-bulb-firmware `lemtone/`):
 
-- BR30 RGBCW reflector bulbs — 5 channels, 8 bits each: `red`, `green`, `blue`,
-  `cold` (7000 K), `warm` (2800 K).
-- PAR30 on/off spotlights — single 8-bit `brightness` channel; the sink interprets
-  `brightness >= 128` as **on**, `< 128` as **off**. (Interpretation is the sink's/transmitter's
-  job; internally it is still an 8-bit value so shaders treat it uniformly.)
+| channel | meaning | usual range |
+|---|---|---|
+| `a`, `b` | colour, as OKLab a and b at L = 1 | about −0.84…0.80 and −1.14…0.50 (the 0x07 wire range) |
+| `brightness` | luminous flux; **1.0 = 1000 lm**, a fixed unit, not any light's maximum | 0…7.1 |
+| `fidelity` | 0 builds unsaturated colours from RGB, 1 from the white LEDs | 0…1 |
+
+Usual ranges are what the wire can carry, not limits: values outside them pass through
+the pipeline untouched (a shader can make brightness 2.0 for a later one to scale down,
+as in HDR), and only the sink maps them onto a device (§9).
+
+Today's lights:
+
+- BR30 bulbs and 4×1 panels — `a`, `b`, `brightness`, `fidelity`; sent as 0x07
+  LemtoneUpdate, and each bulb solves its own PWM. Brightness is absolute, so saturated
+  colours are dim: a bulb's pure blue tops out near 0.028, red 0.048, green 0.12. Asked for
+  more, the bulb keeps the brightness and fades the colour toward white.
+- Relay-switched old bulbs — `brightness` only; the sink switches a relay on at
+  `brightness >= 0.4` (400 lm, about half an old bulb's output, until they're measured).
+  Because the vocabulary is shared, "dim the room" is one operation across every light.
 
 Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 
@@ -224,8 +238,8 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 ```jsonc
 {
   "light_types": [
-    { "name": "br30",  "channels": { "red":8, "green":8, "blue":8, "cold":8, "warm":8 } },
-    { "name": "par30", "channels": { "brightness":8 } }
+    { "name": "br30",  "channels": ["a", "b", "brightness", "fidelity"] },
+    { "name": "par30", "channels": ["brightness"] }
   ],
   "rails": [
     { "id": "r1", "floor": 5, "from": { "mm_x": 7200, "mm_y": 3600 }, "to": { "mm_x": 12000, "mm_y": 3600 } }
@@ -239,15 +253,13 @@ Bulb ID: 8-bit unsigned for now (`0..255`) — see §4.4 for headroom.
 }
 ```
 
-- `light_types` maps a **type name → ordered map of channel name → bit depth** (`8` →
-  0..255; a future `16` → 0..65535). The map's key order in the JSON *is* the channel
-  order used by the wire codec, so the reader must preserve it — Go's `encoding/json`
-  map drops order, so the config decoder uses an ordered-map type (custom
-  `UnmarshalJSON`). Channel names are the shared vocabulary across light types: BR30s
-  define `red, green, blue, cold, warm`; PAR30s define `brightness`.
-- Lights in `lights` name a `type` — the loader **duplicates** that type's channel
-  layout into each light, so the runtime model still carries the full ordered channel
-  map per light (and `GET /v1/lights` still returns one). An unrecognized `type` is a
+- `light_types` maps a **type name → ordered list of channel names** (at most 8: the
+  packed format's channel mask is one byte). The list order *is* the channel order used
+  by the wire codec. Channel names are the shared vocabulary across light types (§4.1):
+  Lemtone lights define `a, b, brightness, fidelity`; relays define `brightness`.
+- Lights in `lights` name a `type` — the loader **copies** that type's channel layout
+  into each light, so the runtime model carries the full ordered channel list per light
+  (and `GET /v1/lights` returns it). An unrecognized `type` is a
   boot error. Type names must be unique.
 - `id` must be unique. `tags` is an array of free-form strings (placement/function
   annotations). `coords` places the light on a floor plan: `{ "mm_x", "mm_y", "floor" }`,
@@ -281,8 +293,8 @@ The template is **per-light only** (key = light id, value = channel → value):
 
 ```jsonc
 { "lights": {
-    "1":  { "red": 0, "green": 0, "blue": 0, "cold": 255, "warm": 255 },
-    "33": { "brightness": 255 }
+    "1":  { "a": 0.074312, "b": 0.153260, "brightness": 0.5, "fidelity": 1 },
+    "33": { "brightness": 1 }
 } }
 ```
 
@@ -292,6 +304,8 @@ channels named — change. Every other light, and every other channel of a named
 keeps its current value; an empty body (or one naming nothing) changes nothing and can
 never darken the room by accident. There is no `"all"` key: setting a channel on every
 light is a body naming every light (a value of 0 is "off" and is a value like any other).
+Values are stored as given, out-of-range ones included; a value that isn't a number,
+`null` included, rejects the whole body.
 
 The stored template is validated against the config at write time (unknown light ids and
 channel names are rejected). When the scene runs, roomtone rebuilds a fresh state array
@@ -299,23 +313,24 @@ channel names are rejected). When the scene runs, roomtone rebuilds a fresh stat
 tick wall-clock.
 
 The **boot default** (before any template is set) lights the room rather than
-leaving it dark: warm-white at 80%, expressed per light — every light with a `warm`
-channel gets `{"warm": 204}`, every relay with `brightness` gets `{"brightness": 204}`
-(204 = round(0.8 × 255)) — the BR30s warm, the relay PAR30s on at 80%.
+leaving it dark, and sets every channel of every light, so nothing below the shader stack
+is ever unset: 2800 K at brightness 0.8 (800 lm) and fidelity 1. 2800 K is `a` 0.069097,
+`b` 0.146986: the Planckian locus in OKLab at L = 1, computed as Walter's Lemtone tool page
+does. Relays get brightness 0.8, which is on.
 
 It is set via **`PUT /v1/shader/0`** with the template as the body (Section 10) — there is
 deliberately no separate roomtone endpoint; the fixed ID *is* the uniform access path.
 
 ### 4.4 Headroom for the future
 
-- Keep `light.Flags` and per-light channel *depth* as data, never as named constants, so a
-  future 10-bit channel is only a *value range* change, not a structural one.
+- Keep `light.Flags` and the channel vocabulary as data, never as named constants in the
+  pipeline: only sinks attach meaning to channel names.
 - Keep the on-the-wire ID width **configurable per deployment** (1 byte default, 2-byte
   option) so the "this might need to increase" concern is a flag flip, not a rewrite: a
   top-level `id_width` key in `lights.json` (1 or 2), exposed on `GET /v1/lights` so WS
   binary decoders know the byte width before parsing a frame.
-- `chan_mask` is 1 byte in `format_rev` 1, capping **channels per light at 8**. Widening it
-  (for a future >8-channel bulb) is a `format_rev` bump, not a structural one — see §7.3.
+- `chan_mask` is 1 byte, capping **channels per light at 8**. Widening it (for a future
+  >8-channel light) is a packed-format change, not a structural one — see §7.3.
 
 ---
 
@@ -614,7 +629,7 @@ process CPU over the interval). A zero-length payload remains a valid `STATUS` "
 heartbeat.
 Concrete versions, v1: the `payload length` framing is **version 1**, the sandbox protocol
 is **revision 1**, and the state payload's `format_rev` (§7.3) must equal **1** — the magic
-for this wire shape. Bumping any of the three is a coordinated format change; all sandboxes
+for this wire shape (pre-release, it stayed 1 when channel values became float32). Bumping any of the three is a coordinated format change; all sandboxes
 are the same orchestrator build, so no runtime negotiation exists beyond the `HELLO` frame.
 
 ### 7.3 Wire payload — names never ride the bytes
@@ -632,24 +647,21 @@ below is unchanged from before; only the decoding context (a layout table) is ad
 | 12     | …    | per light, `light_count` times:                  |
 |        |      |   `id`        1 byte (2 if `id_width` = 2)       |
 |        |      |   `chan_mask` 1 byte, bit n = channel n present  |
-|        |      |   `values`    1 byte per *present* channel, in   |
-|        |      |                config order                      |
+|        |      |   `values`    float32 LE per *present* channel,  |
+|        |      |                in config order                   |
 ```
 
 The orchestrator owns the config and always emits *all* channels for a light, in the
 config order. A shader may (and often will) emit a *subset* by setting only the bits of
-the channels it touched and including just those values, in ordinal order. Bit depths
-above 8 bits are future-proof; the parser assumes 1 byte per channel until a
-`format_rev` bump.
+the channels it touched and including just those values, in ordinal order. Values are
+whatever the shaders made them, out of range or not (§4.1).
 
 Because all sandboxes are the same orchestrator version, the parser is hard-coded to this
 shape; no schema negotiation at runtime beyond `HELLO`.
 
-`chan_mask` is 1 byte at `format_rev` 1, so **at most 8 channels per light**. Today's
-widest light has 5 (BR30); PAR30 has 1. The mask is a *global* width — it must cover the
-widest light in the layout — so one hypothetical >8-channel bulb widens the mask for every
-frame, at the next `format_rev` bump (the same bump that widens `id` and channel depth,
-§4.4).
+`chan_mask` is 1 byte, so **at most 8 channels per light**. Today's widest light has 4
+(Lemtone); relays have 1. The mask is a *global* width — it must cover the widest light in
+the layout — so one hypothetical >8-channel light widens the mask for every frame (§4.4).
 
 ### 7.4 State codec — name-keyed at the JSON boundary, `chan_mask` on the wire
 
@@ -658,14 +670,14 @@ frame, at the next `format_rev` bump (the same bump that widens `id` and channel
   `encoding/gob`.
 - **The layout.** At spawn, and again only after a full stack restart (§4.2) — the orchestrator sends each
   sandbox a **`SET_LAYOUT`** frame: per light id → ordered channel names (config order,
-  e.g. `1 → red,green,blue,cold,warm`, `33 → brightness`). The Go side of the sandbox
+  e.g. `1 → a,b,brightness,fidelity`, `64 → brightness`). The Go side of the sandbox
   uses it to build/parse the JSON; no names ride the per-tick wire.
 - **Into V8:** the sandbox unpacks the wire, builds a **name-keyed** JSON object, and
   hands it to the context via v8go's `JSONParse`:
 
   ```js
   { initial_time: 1710000000000,
-    lights: [ { id: 1, channels: { red: 0, green: 0, blue: 0, cold: 255, warm: 255 },
+    lights: [ { id: 1, channels: { a: 0.069097, b: 0.146986, brightness: 0.8, fidelity: 1 },
                 tags: [ "kitchen" ], coords: { mm_x: 8400, mm_y: 3600, floor: 5 },
                 rail: { id: "r1", mm_along: 1200 } } ] }
   ```
@@ -678,14 +690,17 @@ frame, at the next `format_rev` bump (the same bump that widens `id` and channel
   (`{ id, mm_along }`, or `null` when not on a rail; lights sharing a rail `id` hang on the
   same track, ordered by `mm_along`). These are **read-only**: the
   shader's return path only accepts `id` + `channels`, so tags/coords/rail written by a shader
-  are dropped and never reach the wire. Anything the shader does not list in its return is
-  defaulted to 0 on the way out too: there is **no implicit carry-over** from input to
-  output — pass-through is always explicit.
-- **Out of V8:** `update()` returns the same name-keyed shape; a partial like `{ cold: 255 }` is fine and
-  sets exactly that one channel — every channel it does not name will be **0 (off)** in
-  the emitted state. Pass-through is the shader's job: read the input state and copy the
-  channels you want. Go maps names → ordinals via the layout and packs `chan_mask` +
-  values. `JSON.stringify` → `packState`.
+  are dropped and never reach the wire.
+- **Out of V8:** `update()` returns the same name-keyed shape; a partial like
+  `{ brightness: 0.2 }` is fine and sets exactly that one channel. **Omitted means
+  unchanged:** every light and channel the shader does not name keeps the value from the
+  stage below (§8.2), so a shader that sets only brightness dims whatever colour is
+  underneath. Values are kept as given — fractions, and values outside the usual ranges
+  (§4.1), are not clamped. Anything that isn't a finite number (NaN and Infinity, which
+  `JSON.stringify` writes as `null`; strings; objects) is **dropped** as if the shader
+  hadn't set it, with a warning in the shader's log at most once a second; it never fails
+  the tick. Go maps names → ordinals via the layout and packs `chan_mask` + values.
+  `JSON.stringify` → `packState`.
 - Shaders never see bytes — the object above *is* the JS contract; the prelude (§5.6)
   may embellish it with helpers.
 
@@ -805,7 +820,7 @@ Concrete sinks:
    see (§7.4):
    ```json
    { "initial_time": 1710000000000,
-     "lights": [ {"id":1,"channels":{"red":255,"green":0,"blue":0,"cold":255,"warm":255}} ] }
+     "lights": [ {"id":1,"channels":{"a":0.069097,"b":0.146986,"brightness":0.8,"fidelity":1}} ] }
    ```
    (name-keyed, complete states: every state a sink sees has every light and every channel
    present, defaults filled in by the orchestrator per §7.4 — clients are stateless and
@@ -823,7 +838,11 @@ Concrete sinks:
    }
    ```
    A `stub` driver logs frames; a future `midi`/`DMX`/custom-USB driver slots in. Only the
-   relay comparison logic (`brightness >= 128 → on`) is guaranteed and represented here.
+   relay comparison logic (`brightness >= 0.4 → on`) is guaranteed and represented here.
+   (Today's radio sink sends Lemtone lights as 0x07 LemtoneUpdate tables of up to 11
+   bulbs, with brightness × 1000 as lumens, and relays as 0x40 RelaysUpdate. It is the one
+   place values meet a device: out-of-range colours move toward white along their hue until
+   the 0x07 word can hold them, and lumens and fidelity clamp.)
 
 Keeping the transmitter behind this thin `Transmitter` interface is deliberate: we do not
 have its spec yet, so this seam is where the real driver lands.

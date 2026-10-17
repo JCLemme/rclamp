@@ -17,8 +17,8 @@ type Config struct {
 	// IDWidth is the on-the-wire light id width in bytes (1 or 2).
 	IDWidth int
 	// LightTypes is the ordered list of named channel layouts. Lights
-	// reference them by name; each light's Channels are duplicated from its
-	// type at load.
+	// reference them by name; each light's Channels are copied from its type
+	// at load.
 	LightTypes []LightTypeConfig
 	// Rails are the straight runs of track that lights hang on. Optional:
 	// shaders can use them (which lights share a rail, in what order) or
@@ -54,7 +54,7 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 	if c.IDWidth != 1 && c.IDWidth != 2 {
 		return fmt.Errorf("id_width must be 1 or 2, got %d", c.IDWidth)
 	}
-	types := make(map[string]ChannelMap, len(r.LightTypes))
+	types := make(map[string]ChannelList, len(r.LightTypes))
 	for _, raw := range r.LightTypes {
 		var lt LightTypeConfig
 		if err := json.Unmarshal(raw, &lt); err != nil {
@@ -106,15 +106,9 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 				return err
 			}
 		}
-		// Duplicate the type's channel layout into the light so each light
-		// owns an independent copy (one definition, many lights).
-		lc.Channels = ChannelMap{
-			Names: append([]string(nil), ch.Names...),
-			Depth: make(map[string]int, len(ch.Depth)),
-		}
-		for name, depth := range ch.Depth {
-			lc.Channels.Depth[name] = depth
-		}
+		// Copy the type's channel layout into the light so each light owns an
+		// independent copy (one definition, many lights).
+		lc.Channels = ChannelList{Names: append([]string(nil), ch.Names...)}
 		c.Lights = append(c.Lights, lc)
 	}
 	return nil
@@ -123,8 +117,8 @@ func (c *Config) UnmarshalJSON(b []byte) error {
 // LightTypeConfig defines one named channel layout, referenced by the Type of
 // the lights that use it.
 type LightTypeConfig struct {
-	Name     string     `json:"name"`
-	Channels ChannelMap `json:"channels"`
+	Name     string      `json:"name"`
+	Channels ChannelList `json:"channels"`
 }
 
 // LightConfig describes one physical light. Channels are not stored in the
@@ -138,8 +132,8 @@ type LightConfig struct {
 	// Rail is the rail the light hangs on and where along it; nil for a light
 	// that isn't on one.
 	Rail *RailSpot `json:"rail"`
-	// Channels holds the type's channel map, resolved at load.
-	Channels ChannelMap `json:"-"`
+	// Channels holds the type's channel layout, resolved at load.
+	Channels ChannelList `json:"-"`
 }
 
 // Rail is a straight run of track on one floor, between two points in plan
@@ -315,55 +309,33 @@ func parseCoords(raw json.RawMessage) (*Coords, error) {
 	return &Coords{MmX: *r.MmX, MmY: *r.MmY, Floor: *r.Floor}, nil
 }
 
-// ChannelMap is an ordered name -> bit-depth map. The JSON key order *is* the
-// channel order used by the wire codec, so it is decoded by a single token
-// pass rather than into a Go map.
-type ChannelMap struct {
+// ChannelList is a light type's channel names, in order: the order is the
+// channel order used by the wire codec (each channel's bit in chan_mask).
+// Values are float32 (§7.3); the names carry the meaning (§4.2), e.g.
+// ["a", "b", "brightness", "fidelity"] for a Lemtone light.
+type ChannelList struct {
 	Names []string
-	Depth map[string]int
 }
 
-func (cm *ChannelMap) UnmarshalJSON(b []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if err := expectDelim(dec, '{'); err != nil {
-		return err
+func (cl *ChannelList) UnmarshalJSON(b []byte) error {
+	var names []string
+	if err := json.Unmarshal(b, &names); err != nil {
+		return fmt.Errorf("channels must be a list of names: %w", err)
 	}
-	cm.Names = nil
-	cm.Depth = map[string]int{}
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		name, ok := keyTok.(string)
-		if !ok {
-			return fmt.Errorf("channel name must be a string")
-		}
-		var depth int
-		if err := dec.Decode(&depth); err != nil {
-			return err
-		}
-		if depth < 1 || depth > 8 {
-			return fmt.Errorf("channel %q: only bit depths 1..8 supported by format_rev 1, got %d", name, depth)
-		}
-		if len(cm.Names) >= 8 {
-			return fmt.Errorf("channel %q: more than 8 channels not supported by format_rev 1 (chan_mask is 8 bits)", name)
-		}
-		cm.Names = append(cm.Names, name)
-		cm.Depth[name] = depth
+	if len(names) > 8 {
+		return fmt.Errorf("%d channels: at most 8 are supported (chan_mask is 8 bits)", len(names))
 	}
-	return nil
-}
-
-func expectDelim(dec *json.Decoder, want byte) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" {
+			return fmt.Errorf("channel names must not be empty")
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate channel %q", name)
+		}
+		seen[name] = true
 	}
-	d, ok := tok.(json.Delim)
-	if !ok || d != json.Delim(want) {
-		return fmt.Errorf("expected %q", string(want))
-	}
+	cl.Names = names
 	return nil
 }
 

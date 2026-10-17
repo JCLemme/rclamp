@@ -206,27 +206,19 @@ func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 	cfg := s.mgr.Config()
-	// Channels are returned as an ordered list so WS decoders can map ordinal
-	// bits back to names (Go maps lose JSON key order).
-	type channelOut struct {
-		Name  string `json:"name"`
-		Depth int    `json:"depth"`
-	}
+	// Channels are an ordered list of names, so WS decoders can map ordinal
+	// bits back to names.
 	type lightOut struct {
 		ID       int             `json:"id"`
 		Type     string          `json:"type"`
 		Tags     []string        `json:"tags"`
 		Coords   *state.Coords   `json:"coords"`
 		Rail     *state.RailSpot `json:"rail"`
-		Channels []channelOut    `json:"channels"`
+		Channels []string        `json:"channels"`
 	}
 	out := make([]lightOut, 0, len(cfg.Lights))
 	for _, lc := range cfg.Lights {
-		ch := make([]channelOut, 0, len(lc.Channels.Names))
-		for _, name := range lc.Channels.Names {
-			ch = append(ch, channelOut{Name: name, Depth: lc.Channels.Depth[name]})
-		}
-		out = append(out, lightOut{ID: lc.ID, Type: lc.Type, Tags: lc.Tags, Coords: lc.Coords, Rail: lc.Rail, Channels: ch})
+		out = append(out, lightOut{ID: lc.ID, Type: lc.Type, Tags: lc.Tags, Coords: lc.Coords, Rail: lc.Rail, Channels: lc.Channels.Names})
 	}
 	rails := cfg.Rails
 	if rails == nil {

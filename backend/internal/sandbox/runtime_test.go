@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -18,8 +19,8 @@ import (
 )
 
 const testConfigJSON = `{"id_width":1,"light_types":[
-  {"name":"br30","channels":{"red":8,"green":8,"blue":8,"cold":8,"warm":8}},
-  {"name":"par30","channels":{"brightness":8}}],
+  {"name":"br30","channels":["red","green","blue","cold","warm"]},
+  {"name":"par30","channels":["brightness"]}],
  "lights":[
   {"id":1,"type":"br30"},
   {"id":33,"type":"par30"}]}`
@@ -140,9 +141,11 @@ function update(prev, current_time, initial_time) {
 	}
 }
 
-// TestSandboxClampsOutOfRange ensures an update() channel value outside the
-// 8-bit range is clamped rather than failing the tick.
-func TestSandboxClampsOutOfRange(t *testing.T) {
+// TestSandboxChannelValues ensures update() channel values pass through as
+// given, in or out of the usual range and fractional, while anything that
+// isn't a finite number is dropped (the channel keeps what's below it) with a
+// warning, rather than failing the tick or reading as 0.
+func TestSandboxChannelValues(t *testing.T) {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	r, err := New(inR, outW)
@@ -166,7 +169,7 @@ func TestSandboxClampsOutOfRange(t *testing.T) {
 
 	script := testPrelude + `
 function update(prev, current_time, initial_time) {
-  return { lights: [{ id: 1, channels: { red: 500 } }] };
+  return { lights: [{ id: 1, channels: { red: 500, green: 0.25, blue: NaN, cold: Infinity, warm: "x" } }] };
 }
 `
 	setScriptFrame(t, inW, 0, script)
@@ -176,10 +179,14 @@ function update(prev, current_time, initial_time) {
 		t.Fatal(err)
 	}
 
-	gotRed := -1
-	for i := 0; i < 500 && gotRed < 0; i++ {
+	var got map[string]float32
+	var warning string
+	for i := 0; i < 500 && (got == nil || warning == ""); i++ {
 		f := readFrameT(t, br)
-		if f.Type != codec.TypeStateResp {
+		if f.Type == codec.TypeLog && strings.Contains(string(f.Payload), "not a number") {
+			warning = string(f.Payload)
+		}
+		if f.Type != codec.TypeStateResp || got != nil {
 			continue
 		}
 		st, err := state.Unpack(f.Payload, layout)
@@ -188,12 +195,15 @@ function update(prev, current_time, initial_time) {
 		}
 		for _, l := range st.Lights {
 			if l.ID == 1 {
-				gotRed = int(l.Channels["red"])
+				got = l.Channels
 			}
 		}
 	}
-	if gotRed != 255 {
-		t.Fatalf("red = %d, want 255 (clamped)", gotRed)
+	if want := map[string]float32{"red": 500, "green": 0.25}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("channels = %v, want %v (blue, cold and warm dropped)", got, want)
+	}
+	if warning == "" {
+		t.Fatal("no warning about the dropped values")
 	}
 }
 

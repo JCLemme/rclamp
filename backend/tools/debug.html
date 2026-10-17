@@ -231,15 +231,16 @@ function loadAll() {
     $("lights").innerHTML = "";
     larr.forEach(function (l) {
       lightsById[l.id] = l;
-      channelOrder[l.id] = l.channels.map(function (c) { return c.name; });
+      channelOrder[l.id] = l.channels.slice();
       const card = document.createElement("div");
       card.className = "light";
       // tags/coords are static metadata from lights.json; show them when set.
       const meta = [];
       if (l.tags && l.tags.length) meta.push("tags: " + l.tags.map(esc).join(", "));
-      if (l.coords) meta.push("coords: " + esc(l.coords));
+      if (l.coords) meta.push("coords: " + l.coords.mm_x + ", " + l.coords.mm_y + " mm, floor " + l.coords.floor);
+      if (l.rail) meta.push("rail: " + esc(l.rail.id) + " @ " + l.rail.mm_along + " mm");
       card.innerHTML = "<b>#" + l.id + "</b> " + esc(l.type) + "<br>" +
-        l.channels.map(function (c) { return esc(c.name) + ":" + c.depth; }).join(" ") +
+        l.channels.map(esc).join(" ") +
         (meta.length ? "<br>" + meta.join(" &middot; ") : "");
       $("lights").appendChild(card);
     });
@@ -263,29 +264,46 @@ function buildPreview() {
       '<div class="lbl">' + id + '</div>' +
       '<div class="tip"><b>Light #' + id + ' (' + esc(l.type) + ')</b><br/>' +
       l.channels.map(function (c) {
-        return esc(c.name) + (c.depth ? ':' + c.depth : '') + ': <span class="tv" data-id="' + id + '" data-ch="' + esc(c.name) + '"></span>';
+        return esc(c) + ': <span class="tv" data-id="' + id + '" data-ch="' + esc(c) + '"></span>';
       }).join('<br/>') +
       '</div>';
     pv.appendChild(card);
   });
 }
 
-// Map a light's channel values to a CSS color. Channels are independent
-// additive emitters (real lights): each sums and clamps. This keeps fades and
-// color shifts visible instead of washing everything to white.
+// The brightest sRGB colour (0..1 per channel) with the hue and chroma of an
+// OKLab colour at L = 1 (Björn Ottosson's OKLab -> linear sRGB). Colours
+// outside sRGB lose their out-of-range part.
+function oklabSwatch(a, b) {
+  const l = Math.pow(1 + 0.3963377774 * a + 0.2158037573 * b, 3);
+  const m = Math.pow(1 - 0.1055613458 * a - 0.0638541728 * b, 3);
+  const s = Math.pow(1 - 0.0894841775 * a - 1.2914855480 * b, 3);
+  const rgb = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+  ].map(function (v) { return Math.max(0, v); });
+  const top = Math.max(rgb[0], rgb[1], rgb[2]) || 1;
+  return rgb.map(function (v) { return v / top; });
+}
+
+// Map a light's channels to a CSS colour. Lemtone lights: the colour of a, b
+// (OKLab at L = 1), dimmed by brightness on a cube-root (roughly perceptual)
+// scale where 1.0 is 1000 lm. Relays (brightness only): a 2700 K incandescent,
+// on at >= 0.4 like the radio sink's cut.
 function lightColor(ch) {
-  const get = (n) => (ch[n] === undefined ? 0 : ch[n]);
-  const r = get("red"), g = get("green"), b = get("blue");
-  const cold = get("cold"), warm = get("warm"), bright = get("brightness");
-  const hasBright = ch.brightness !== undefined;
-  let R = r, G = g, B = b;
-  if (hasBright) { R += bright; G += bright; B += bright; }
-  if (cold > 0) { R += cold; G += cold * 0.94; B += cold * 0.86; }   // cool white
-  if (warm > 0) { R += warm; G += warm * 0.72; B += warm * 0.36; }   // warm amber
-  R = Math.min(255, Math.round(R));
-  G = Math.min(255, Math.round(G));
-  B = Math.min(255, Math.round(B));
-  return "rgb(" + R + "," + G + "," + B + ")";
+  const br = typeof ch.brightness === "number" ? ch.brightness : 0;
+  let a, b, level;
+  if (ch.a === undefined && ch.b === undefined) {
+    if (!(br >= 0.4)) return "rgb(0,0,0)";
+    a = 0.074312; b = 0.153260; level = 0.85;
+  } else {
+    a = ch.a || 0; b = ch.b || 0;
+    level = Math.min(1, Math.cbrt(Math.max(0, br)));
+  }
+  const gam = function (v) { return v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055; };
+  const c = oklabSwatch(a, b).map(function (v) { return Math.round(gam(v) * level * 255); });
+  return "rgb(" + c.join(",") + ")";
 }
 
 function renderPreview(lights) {
@@ -316,21 +334,26 @@ function renderRoomForm() {
   lab.className = "room-group-label";
   lab.textContent = "All lights (" + Object.keys(lightsById).length + ")";
   group.appendChild(lab);
-  // Union of channels in first-seen light order (BR30s: red/green/blue/cold/
-  // warm, then PAR30s add brightness).
+  // Union of channels in first-seen light order (Lemtone lights: a, b,
+  // brightness, fidelity; relays only brightness).
   const chans = [];
   Object.keys(lightsById).forEach(function (id) {
     lightsById[id].channels.forEach(function (c) {
-      if (chans.indexOf(c.name) === -1) chans.push(c.name);
+      if (chans.indexOf(c) === -1) chans.push(c);
     });
   });
+  // Slider ranges: a and b cover most real colours at L = 1 (b reaches -1.1
+  // for deep blue/violet), brightness goes a little past 1000 lm. Values are
+  // passed through unclamped, so these are just the slider's reach.
+  const RANGES = { a: [-0.4, 0.4, 0.001], b: [-0.4, 0.4, 0.001], brightness: [0, 1.5, 0.005], fidelity: [0, 1, 0.01] };
   chans.forEach(function (name) {
+    const r = RANGES[name] || [-1, 1, 0.01];
     const row = document.createElement("div");
     row.className = "room-slider";
     const clab = document.createElement("label");
     clab.textContent = name;
     const input = document.createElement("input");
-    input.type = "range"; input.min = 0; input.max = 255;
+    input.type = "range"; input.min = r[0]; input.max = r[1]; input.step = r[2];
     input.dataset.chan = name;
     input.value = 0;
     const val = document.createElement("span");
@@ -344,15 +367,15 @@ function renderRoomForm() {
   });
   box.appendChild(group);
   // Apply expands each touched channel to a delta for every light that has
-  // it (BR30s get red/green/blue/cold/warm, PAR30s only brightness).
+  // it (Lemtone lights get a/b/brightness/fidelity, relays only brightness).
   $("setroom").onclick = function () {
     const lights = {};
     roomTouched.forEach(function (chan) {
       const el = document.querySelector('[data-chan="' + chan + '"]');
       if (!el) return;
-      const v = +el.value || 0;
+      const v = parseFloat(el.value) || 0;
       Object.keys(lightsById).forEach(function (id) {
-        const has = lightsById[id].channels.some(function (c) { return c.name === chan; });
+        const has = lightsById[id].channels.indexOf(chan) !== -1;
         if (has) {
           if (!lights[id]) lights[id] = {};
           lights[id][chan] = v;
@@ -571,251 +594,206 @@ $("newShader").onclick = function () {
 };
 
 // --- demos ---
+// Every demo speaks Lemtone (§4.2): a, b are the colour in OKLab at L = 1,
+// brightness 1.0 is 1000 lm, fidelity 0..1 builds whites from RGB (0) or the
+// white LEDs (1). Saturated colours are dim on these bulbs (pure blue tops
+// out near 0.028, red 0.048, green 0.12): ask for more and the bulb keeps
+// the brightness by fading the colour toward white, so the colour demos run
+// dim on purpose.
 const DEMOS = [  { name: "warm breathe (all 55)", script: `function update(prev, curr, init){
-  // Slow full-room warm breathe: a ~8.8 s sine swell on the warm/cold
-  // channels, rounded to the nearest 8-bit level.
+  // Slow full-room breathe at 2700 K: brightness swells 0.15..0.6 on a ~8.8 s sine.
+  var br = 0.15 + 0.45 * (0.5 + 0.5 * Math.sin(curr / 1400));
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    var cold = 120 + 115 * Math.sin(curr / 1400);
-    lights.push({ id: id, channels: { red: 0, green: 0, blue: 0,
-      cold: Math.round(cold), warm: Math.round(cold * 0.75) } });
+    lights.push({ id: id, channels: { a: 0.074312, b: 0.153260, brightness: br, fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "rainbow sweep (all 55)", script: `function update(prev, curr, init){
-  // Slow full-room RGB sweep: one 8 s cycle of red -> green -> blue across
-  // every light. Cold/warm explicitly 0 so the whites stay out of the look.
-  var p = (curr % 8000) / 8000;
+  // One 8 s trip around the hue circle on every light, at a chroma and
+  // brightness low enough that even blue stays saturated.
+  var h = 2 * Math.PI * ((curr % 8000) / 8000);
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    var ch = Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0))));
-    var cg = Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.33))));
-    var cb = Math.round(255 * (0.5 + 0.5*Math.sin(2*Math.PI*(p+0.66))));
-    lights.push({ id: id, channels: { red: ch, green: cg, blue: cb, cold: 0, warm: 0 } });
+    lights.push({ id: id, channels: { a: 0.25 * Math.cos(h), b: 0.25 * Math.sin(h), brightness: 0.025, fidelity: 0 } });
   }
   return { lights: lights };
 }` },
   { name: "candle flicker (all 55)", script: `function update(prev, curr, init){
-  // Mellow candle: a warm base with a gentle two-tone wobble. Deliberately
-  // smoothed (low amplitude, no fast harmonics) so it flickers, not strobes.
-  var c = 200 + 26*Math.sin(curr/97) + 18*Math.sin(curr/233) + 10*Math.sin(curr/541);
+  // Mellow candle at 2200 K: a gentle three-sine wobble on brightness, smooth
+  // enough to flicker rather than strobe.
+  var br = 0.35 + 0.05*Math.sin(curr/97) + 0.035*Math.sin(curr/233) + 0.02*Math.sin(curr/541);
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    lights.push({ id: id, channels: { red: Math.round(c*0.9), green: Math.round(c*0.6),
-      blue: Math.round(c*0.2), cold: Math.round(c), warm: 255 } });
+    lights.push({ id: id, channels: { a: 0.110249, b: 0.185127, brightness: br, fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "strobe (all on/off)", script: `function update(prev, curr, init){
-  // Full strobe: hard on/off on every channel at ~11 Hz. Intended to strobe.
+  // Full strobe: 6500 K full on, then off, at ~11 Hz. Intended to strobe.
   var on = Math.floor(curr/90) % 2 === 0;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    lights.push({ id: id, channels: { red:on?255:0, green:on?255:0, blue:on?255:0, cold:on?255:0, warm:on?255:0 } });
+    lights.push({ id: id, channels: { a: 0.008747, b: -0.005228, brightness: on ? 1 : 0, fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "chase loop (one at a time)", script: `function update(prev, curr, init){
-  // One red-white bulb travels the line; the rest are off. Full-scene look
-  // (a dot on black), so every light is emitted explicitly.
+  // One 4000 K bulb travels the line; the rest are off.
   var step = Math.floor(curr/350) % 55;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    var on = (id-1) === step;
-    lights.push({ id: id, channels: { red:on?255:0, green:on?200:0, blue:0, cold:on?255:0, warm:0 } });
+    lights.push({ id: id, channels: { a: 0.032434, b: 0.080269, brightness: (id-1) === step ? 0.8 : 0, fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "full-grid wave (all 55)", script: `function update(prev, curr, init){
-  // Full-room red/cold wave: one bright band sweeps the line over 8 s.
+  // A bright band sweeps the line over 8 s on a dim coral base. The bulbs
+  // can't make that coral at the band's brightness, so the crest fades to
+  // white on its own.
   var pos = (curr % 8000) / 8000;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
     var phase = (id / 55) - pos + 1; if (phase < 0) phase += 1;
-    var on = 230 * Math.pow(Math.sin(phase * Math.PI), 6);
-    lights.push({ id: id, channels: { red: Math.round(Math.min(255, on+20)),
-      green: 0, blue: 0, cold: Math.round(on), warm: Math.round(on*0.5) } });
+    var band = Math.pow(Math.sin(phase * Math.PI), 6);
+    lights.push({ id: id, channels: { a: 0.13, b: 0.07, brightness: 0.02 + 0.6 * band, fidelity: 0.5 } });
   }
   return { lights: lights };
 }` },
   { name: "heartbeat (soft lub-dub)", script: `function update(prev, curr, init){
-  // Soft room-wide heartbeat: two broad slow swells per ~1.6 s beat. The
-  // gaussian peaks sit inside the window (p 0.30 / 0.62) with their tails at
-  // ~0 on both edges, so the wave is continuous across the wrap — a hard
-  // attack at the window boundary would read as a strobe flash, not a thump.
+  // Soft room-wide heartbeat at 2700 K: two broad gaussian swells per 1.6 s
+  // beat, with tails near 0 at the window edges so there's no jump at the wrap.
   var p = (curr % 1600) / 1600;
   var lub = Math.exp(-Math.pow((p - 0.30) / 0.10, 2));
   var dub = Math.exp(-Math.pow((p - 0.62) / 0.09, 2));
-  var v = 60 + 150 * (lub + 0.75 * dub);
-  if (v > 255) v = 255;
+  var br = Math.min(0.75, 0.05 + 0.5 * (lub + 0.75 * dub));
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    lights.push({ id: id, channels: { red: 0, green: 0, blue: 0, cold: 0, warm: Math.round(v) } });
+    lights.push({ id: id, channels: { a: 0.074312, b: 0.153260, brightness: br, fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "lightning storm", script: `function update(prev, curr, init){
-  // Random lightning: one strike per 5 s window at a pseudo-random offset, a
-  // softened white-cold flash with a slower crackle and brief afterglow, then
-  // a dim warm hum while waiting. Deterministic per window.
+  // One strike per 5 s window at a pseudo-random offset: a crackling 6500 K
+  // flash with a brief afterglow, then a dim 1900 K hum while waiting.
+  // Deterministic per window.
   function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
   var win = Math.floor(curr / 5000);
-  var st = hash(win) * 5000;            // strike time within the window
+  var st = hash(win) * 5000;
   var since = curr % 5000;
   var flash = 0;
   if (since >= st && since < st + 400) {
-    // crackle: slower amplitude wobble, decays over the 400 ms
     var fl = 0.5 + 0.5 * Math.sin(since / 41);
-    var dec = 1 - (since - st) / 400;
-    flash = Math.round((150 + 60 * fl) * dec);
+    flash = (0.6 + 0.4 * fl) * (1 - (since - st) / 400);
   } else if (since >= st + 400 && since < st + 520) {
-    flash = 25;                          // afterglow
+    flash = 0.08;
   }
-  var ambient = 14 + 6 * Math.sin(curr / 900);
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    var ch = flash
-      ? { red: flash, green: flash, blue: flash, cold: flash, warm: Math.round(flash * 0.8) }
-      : { red: 0, green: 0, blue: 0, cold: 0, warm: Math.round(ambient) };
-    lights.push({ id: id, channels: ch });
+    lights.push({ id: id, channels: flash
+      ? { a: 0.008747, b: -0.005228, brightness: flash, fidelity: 1 }
+      : { a: 0.142964, b: 0.202916, brightness: 0.02 + 0.008 * Math.sin(curr / 900), fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "pendulum bounce (trail)", script: `function update(prev, curr, init){
-  // A bright ball swings along the line of bulbs leaving a glowing trail
-  // behind it (~8.8 s swing). Trail is time-derived so it works solo.
+  // A bright 4000 K ball swings along the line (~8.8 s) leaving a warm trail.
   var p = (Math.sin(curr / 1400) + 1) / 2;
-  var head = 1 + Math.round(p * 54);     // bulb 1..55
+  var head = 1 + Math.round(p * 54);
   var lights = [];
   for (var id = 1; id <= 55; id++) {
     var d = Math.abs(id - head);
-    var trail = Math.round(110 * Math.exp(-(d * d) / 5));
-    var cold = d === 0 ? 245 : trail;
-    var warm = d === 0 ? 245 : Math.round(trail * 0.4);
-    lights.push({ id: id, channels: { red: Math.round(cold * 0.25), green: d === 0 ? 245 : Math.round(trail * 0.2),
-      blue: 0, cold: cold, warm: warm } });
+    lights.push({ id: id, channels: d === 0
+      ? { a: 0.032434, b: 0.080269, brightness: 0.9, fidelity: 1 }
+      : { a: 0.074312, b: 0.153260, brightness: 0.4 * Math.exp(-(d * d) / 5), fidelity: 1 } });
   }
   return { lights: lights };
 }` },
   { name: "aurora (drifting curtains)", script: `function update(prev, curr, init){
-  // Northern-lights curtains: three drifting interference waves per channel
-  // (slow red, medium green, slow blue) wrapped in a room-wide shimmer.
+  // Northern lights: hue drifts between green and blue in slow interfering
+  // waves along the line, dim enough to stay saturated.
   var t = curr / 1000;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
     var x = id / 55;
-    function wave(spd, phase0) {
-      return 0.5 + 0.5 * Math.sin(t * spd + x * 6.28 + phase0 + 0.7 * Math.sin(t * 0.4 + x * 9));
-    }
-    var r = 90 * wave(0.5, 0);
-    var g = 200 * wave(0.35, 2.1);
-    var b = 255 * wave(0.8, 4.2);
-    var v = Math.min(255, r + g * 0.18 + b * 0.12);
-    lights.push({ id: id, channels: { red: Math.round(r), green: Math.round(g),
-      blue: Math.round(b), cold: Math.round(v), warm: 0 } });
+    var w = 0.5 + 0.5 * Math.sin(t * 0.35 + x * 6.28 + 0.7 * Math.sin(t * 0.4 + x * 9));
+    var h = (140 + 110 * w) * Math.PI / 180;
+    var br = 0.012 + 0.025 * (0.5 + 0.5 * Math.sin(t * 0.5 + x * 4));
+    lights.push({ id: id, channels: { a: 0.2 * Math.cos(h), b: 0.2 * Math.sin(h), brightness: br, fidelity: 0 } });
   }
   return { lights: lights };
 }` },
   { name: "matrix rain (green)", script: `function update(prev, curr, init){
-  // Digital rain: two slowly falling brightness bands sweep the line of bulbs
-  // on black, each column randomly offset so it reads as independent drops.
+  // Digital rain: two slowly falling bands per bulb in saturated green on
+  // black, each bulb randomly offset so it reads as independent drops.
   function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
   var t = curr / 1000;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
     function drop(speed, off) {
-      var ph = t * speed + hash(id * 7 + off) * 6.28;
-      var s = Math.sin(ph);
-      return Math.pow(Math.max(0, s), 6) * 90 + (s > 0.96 ? (s - 0.96) / 0.04 * 165 : 0);
+      var s = Math.sin(t * speed + hash(id * 7 + off) * 6.28);
+      return Math.pow(Math.max(0, s), 6) * 0.35 + (s > 0.96 ? (s - 0.96) / 0.04 * 0.65 : 0);
     }
-    var g = Math.min(255, drop(0.5, 0) + drop(0.3, 3));
-    lights.push({ id: id, channels: { red: 0, green: Math.round(g), blue: 0, cold: 0, warm: 0 } });
+    var g = Math.min(1, drop(0.5, 0) + drop(0.3, 3));
+    lights.push({ id: id, channels: { a: -0.2, b: 0.13, brightness: 0.1 * g, fidelity: 0 } });
   }
   return { lights: lights };
 }` },
   { name: "disco (slow colour pops)", script: `function update(prev, curr, init){
-  // Disco: a new pseudo-random colour every ~2.2 s, cross-faded smoothly from
-  // the previous one, with a gentle per-light sparkle. Fully time-derived.
+  // A new pseudo-random hue every ~2.2 s, cross-faded in OKLab (straight
+  // lines there look even), with a white pop at each change.
   function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
-  function color(step) {
-    var h = hash(step);
-    return [
-      200 * (0.5 + 0.5 * Math.sin(6.28 * h)),
-      200 * (0.5 + 0.5 * Math.sin(6.28 * h + 2.1)),
-      200 * (0.5 + 0.5 * Math.sin(6.28 * h + 4.2))
-    ];
-  }
+  function col(step) { var h = 6.28 * hash(step); return [0.25 * Math.cos(h), 0.25 * Math.sin(h)]; }
   var step = Math.floor(curr / 2200);
   var since = curr % 2200;
-  var m = since / 2200; m = m * m * (3 - 2 * m);   // smoothstep cross-fade
-  var prevc = color(step - 1), newc = color(step);
-  var pop = since < 180 ? Math.round(200 * (1 - since / 180)) : 0;
+  var m = since / 2200; m = m * m * (3 - 2 * m);
+  var p = col(step - 1), n = col(step);
+  var pop = since < 180 ? 0.4 * (1 - since / 180) : 0;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    var jit = 1 + Math.floor(hash(id * 13 + step) * 26);   // 1..26 sparkle
-    var r = prevc[0] * (1 - m) + newc[0] * m + jit / 2 - 6;
-    var g = prevc[1] * (1 - m) + newc[1] * m + jit / 2 - 6;
-    var b = prevc[2] * (1 - m) + newc[2] * m + jit / 2 - 6;
-    lights.push({ id: id, channels: { red: Math.round(Math.min(255, Math.max(0, r))),
-      green: Math.round(Math.min(255, Math.max(0, g))), blue: Math.round(Math.min(255, Math.max(0, b))),
-      cold: pop, warm: 0 } });
+    var jit = 0.004 * hash(id * 13 + step);
+    lights.push({ id: id, channels: { a: p[0] * (1 - m) + n[0] * m, b: p[1] * (1 - m) + n[1] * m,
+      brightness: 0.025 + jit + pop, fidelity: 0 } });
   }
   return { lights: lights };
 }` },
   { name: "blink one light (merge demo)", script: `function update(prev, curr, init){
-  // Blinks bulb 1 on warm at 2 Hz (500 ms period, 250 ms on / 250 ms off).
-  // Blank-means-merge: only bulb 1 is listed, so every other light keeps its
-  // current value (the roomtone base) exactly as it was. Edit BLINK_ID to
-  // target another bulb.
+  // Blinks bulb 1 at 2 Hz by setting only its brightness. Omitted means
+  // unchanged, per channel: the bulb keeps the colour from below (the room
+  // tone), and every other light keeps everything. Edit BLINK_ID to retarget.
   var BLINK_ID = 1;
   var HZ = 2;
   var on = Math.floor(curr * 2 * HZ / 1000) % 2 === 0;
-  return { lights: [ { id: BLINK_ID, channels: { red:0, green:0, blue:0, cold:0, warm: on?255:0 } } ] };
+  return { lights: [ { id: BLINK_ID, channels: { brightness: on ? 1 : 0 } } ] };
 }` },
-  { name: "fader with fast low ramp", script: `function update(prev, curr, init){
-  // Continuous warm ramp, 8 s period: 0..255 up over 3.8 s, back down to 25
-  // over 3.45 s, then the last 25 levels blasted to 0 over ~0.75 s (additive
-  // levels 0..24 are near-invisible on an 8-bit emitter, so the fast tail
-  // does not show as a step). Every segment joins continuously — a sawtooth
-  // reset from 255 to 0 in one frame would flash each cycle.
+  { name: "perceptual fade (cube law)", script: `function update(prev, curr, init){
+  // An 8 s fade up and down that looks even: brightness is light output, and
+  // eyes see roughly its cube root, so fade a 0..1 "look" and cube it.
+  // Sets only brightness, so the colour comes from below.
   var p = (curr % 8000) / 8000;
-  var v;
-  if (p < 0.475) {
-    v = 255 * (p / 0.475);
-  } else if (p < 0.906) {
-    v = 255 - 230 * ((p - 0.475) / 0.431);
-  } else {
-    v = 25 * (1 - (p - 0.906) / 0.094);
-  }
+  var look = p < 0.5 ? p * 2 : 2 - p * 2;
   var lights = [];
   for (var id = 1; id <= 55; id++) {
-    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm: Math.round(v) } });
+    lights.push({ id: id, channels: { brightness: Math.pow(look, 3) } });
   }
   return { lights: lights };
 }` },
   { name: "wandering flicker (merge demo)", script: `function update(prev, curr, init){
-  // One bulb flickers softly for ~2.6 s, then a different bulb takes over.
-  // The target derives from a deterministic hash of the wall-clock window —
-  // NOT Math.random: the sandbox never seeds it (stock V8 random), so a
-  // random draw here would pick a fresh bulb every 10 ms tick and the 2.6 s
-  // window would collapse to one frame per bulb. Blank-means-merge: only the
-  // target bulb is listed, so the rest of the room keeps its current value.
+  // One bulb flickers softly for ~2.6 s, then another takes over. The target
+  // comes from a hash of the time window, not Math.random (unseeded in the
+  // sandbox, so it would pick a new bulb every 10 ms tick). Only brightness
+  // is set, so the bulb keeps its colour and the rest of the room keeps
+  // everything.
   function hash(n) { var x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); }
-  var phase = Math.floor(curr / 2600);            // 2.6 s per bulb
-  var target = 1 + Math.floor(hash(phase * 7 + 3) * 55); // 1..55, stable per window
+  var phase = Math.floor(curr / 2600);
+  var target = 1 + Math.floor(hash(phase * 7 + 3) * 55);
   var sub = curr % 2600;
-  // Soft shimmer, not a strobe: slow sines only (periods ~1 s, 420 ms, 180 ms).
-  var flicker = 20*Math.sin(sub/160) + 14*Math.sin(sub/67) + 8*Math.sin(sub/29);
-  var v = Math.min(255, Math.max(0, Math.round(170 + flicker)));
-  return { lights: [ { id: target, channels: { red:0, green:0, blue:0,
-    cold: v, warm: Math.round(v*0.6) } } ] };
+  var br = 0.5 + 0.06*Math.sin(sub/160) + 0.04*Math.sin(sub/67) + 0.02*Math.sin(sub/29);
+  return { lights: [ { id: target, channels: { brightness: br } } ] };
 }` },
   { name: "all off (reset)", script: `function update(prev, curr, init){
-  var lights = [];
-  for (var id = 1; id <= 55; id++) {
-    lights.push({ id: id, channels: { red:0, green:0, blue:0, cold:0, warm:0 } });
-  }
-  return { lights: lights };
+  // Every light off, bulbs, panels and old bulbs alike.
+  return { lights: prev.lights.map(function (l) { return { id: l.id, channels: { brightness: 0 } }; }) };
 }` },
 ];
 
@@ -942,8 +920,13 @@ function decodeBinary(dv) {
     const mask = dv.getUint8(off++);
     const order = channelOrder[id] || [];
     const ch = {};
+    // Values are little-endian float32s; show them at float32 precision
+    // (0.8, not 0.800000011920929).
     for (let b = 0; b < 8; b++) {
-      if (mask & (1 << b)) ch[order[b] || ("ch" + b)] = dv.getUint8(off++);
+      if (mask & (1 << b)) {
+        ch[order[b] || ("ch" + b)] = +dv.getFloat32(off, true).toPrecision(7);
+        off += 4;
+      }
     }
     lights.push({ id: id, channels: ch });
   }

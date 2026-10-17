@@ -29,13 +29,13 @@ import (
 
 type LightID string
 
-// Reuse the driver's Color so callers work in one type.
-type Color = radio.Color
+// Reuse the driver's Lemtone so callers work in one type.
+type Lemtone = radio.Lemtone
 
 type Broadcaster struct {
 	mu      sync.RWMutex
-	colors  map[LightID]Color
-	relays  map[LightID]bool // desired relay state of relay-bound lights
+	values  map[LightID]Lemtone // bulb-bound lights; never set = zero = off
+	relays  map[LightID]bool    // desired relay state of relay-bound lights
 	version uint64
 
 	bcs   []*Station
@@ -58,7 +58,7 @@ type Broadcaster struct {
 
 func New(bcs []*Station) *Broadcaster {
 	o := &Broadcaster{
-		colors: map[LightID]Color{},
+		values: map[LightID]Lemtone{},
 		relays: map[LightID]bool{},
 		bcs:    bcs,
 		index:  map[LightID]*Station{},
@@ -110,11 +110,12 @@ func (o *Broadcaster) SetBulbs(name string, bulbs []BulbBinding) error {
 	return nil
 }
 
-// SetLights overwrites the colour of each named light. Non-blocking, latest-wins.
-func (o *Broadcaster) SetLights(updates map[LightID]Color) {
+// SetLights overwrites the Lemtone value of each named light. Non-blocking,
+// latest-wins.
+func (o *Broadcaster) SetLights(updates map[LightID]Lemtone) {
 	o.mu.Lock()
-	for id, c := range updates {
-		o.colors[id] = c
+	for id, v := range updates {
+		o.values[id] = v
 	}
 	o.version++
 	o.mu.Unlock()
@@ -156,12 +157,12 @@ func (o *Broadcaster) snapshotRelays(relays []RelayBinding) []uint8 {
 	return on
 }
 
-func (o *Broadcaster) snapshot(bulbs []BulbBinding) []radio.Entry {
+func (o *Broadcaster) snapshot(bulbs []BulbBinding) []radio.LemtoneEntry {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
-	entries := make([]radio.Entry, len(bulbs))
+	entries := make([]radio.LemtoneEntry, len(bulbs))
 	for i, b := range bulbs {
-		entries[i] = radio.Entry{ID: b.ID, Color: o.colors[b.Light]}
+		entries[i] = radio.LemtoneEntry{ID: b.ID, Value: o.values[b.Light]}
 	}
 	return entries
 }

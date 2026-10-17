@@ -78,7 +78,7 @@ present; contents key off it (`script` for `"js"`, `template` for `"roomtone"`).
 | `type` | string | yes | `"roomtone"` (id 0) \| `"js"` (user shaders) |
 | `position` | int | yes | 0-based scene index; 0 = roomtone |
 | `script` | string | shaders | omitted on roomtone |
-| `template` | object | roomtone | `{"lights": {<light_id>: {<channel>: <0-255>}}}`; omitted on shaders |
+| `template` | object | roomtone | `{"lights": {<light_id>: {<channel>: <number>}}}`; omitted on shaders |
 | `state` | string | yes | `running` \| `error` \| `restarting` |
 | `muted` | bool | yes | |
 | `error` | string | only in `error` state | omitted otherwise |
@@ -97,7 +97,7 @@ Example:
     "id": 0,
     "type": "roomtone",
     "position": 0,
-    "template": { "lights": { "1": { "warm": 204, "cool": 0 }, "2": { "brightness": 204 } } },
+    "template": { "lights": { "1": { "a": 0.069097, "b": 0.146986, "brightness": 0.8, "fidelity": 1 }, "64": { "brightness": 0.8 } } },
     "state": "running",
     "muted": false,
     "respawns": -1,
@@ -278,15 +278,17 @@ There is no wildcard key — every light must be named.
 Request:
 
 ```json
-{ "lights": { "1": { "warm": 255, "cool": 128 } } }
+{ "lights": { "1": { "a": 0.074312, "b": 0.153260, "brightness": 0.5 } } }
 ```
 
-Values are `uint8` (0–255). Channel names must exist on the light.
+Values are numbers (float32), stored as given: out-of-range values are allowed, since only
+the radio sink maps values onto a device. Channel names must exist on the light. A boot
+starts every light at 2800 K, brightness 0.8, fidelity 1 (`a` 0.069097, `b` 0.146986).
 
 | Status | Body |
 |---|---|
 | `200` | roomtone `ShaderDescriptor` (with current `template`) |
-| `400` | `bad_template` — unknown light id or channel name |
+| `400` | `bad_template` — unknown light id or channel name; `bad_body` — malformed JSON, or a value that isn't a number (including `null`) |
 
 #### DELETE `/v1/shader/{id}`
 
@@ -337,10 +339,11 @@ state's channel mask).
 
 | Status | Body |
 |---|---|
-| `200` | `{ "id_width": int, "rails": [Rail], "lights": [ { "id": int, "type": string, "tags": [string], "coords": Coords \| null, "rail": RailSpot \| null, "channels": [ { "name": string, "depth": int } ] } ] }` |
+| `200` | `{ "id_width": int, "rails": [Rail], "lights": [ { "id": int, "type": string, "tags": [string], "coords": Coords \| null, "rail": RailSpot \| null, "channels": [string] } ] }` |
 
-`id_width` is `1` or `2` (bytes per light id on the wire); `depth` is the channel bit-depth
-(1–8). `tags` is the light's static string-tag array (always an array, possibly empty).
+`id_width` is `1` or `2` (bytes per light id on the wire); `channels` are the light's
+channel names in wire order (the packed format's channel ordinals). `tags` is the light's
+static string-tag array (always an array, possibly empty).
 `coords` is where the light physically is, or `null` until it has been placed:
 
 ```json
@@ -443,7 +446,7 @@ discarded.
 | Query param | Effect |
 |---|---|
 | `full=json` | text frames, JSON object graph (below) |
-| *(absent)* | binary frames, packed state `format_rev 1` (below) |
+| *(absent)* | binary frames, packed state (below) |
 
 Auth: `Authorization: Bearer …` header or `?access_token=…` (§1). Origin policy = CORS
 policy (§2).
@@ -460,15 +463,15 @@ Complete state: every light, every channel present (missing = 0).
 {
   "initial_time": 1724842800000,
   "lights": [
-    { "id": 1, "channels": { "warm": 204, "cool": 0 } },
-    { "id": 2, "channels": { "brightness": 204 } }
+    { "id": 1, "channels": { "a": 0.069097, "b": 0.146986, "brightness": 0.8, "fidelity": 1 } },
+    { "id": 64, "channels": { "brightness": 0.8 } }
   ]
 }
 ```
 
-`initial_time` is epoch milliseconds; `channel` values are 0–255.
+`initial_time` is epoch milliseconds; channel values are numbers, as the shaders left them.
 
-### 5.2 Binary frames — packed state, `format_rev` 1
+### 5.2 Binary frames — packed state
 
 ```
 u64 LE  initial_time (epoch ms)
@@ -477,7 +480,7 @@ u16 LE  format_rev (must be 1)
 -- per light, in config order --
 id      u8  (id_width=1) | u16 LE (id_width=2)
 u8      chan_mask — bit b set = channel ordinal b present (complete state ⇒ all bits set)
-u8 ×N   channel values, one per set bit, lowest ordinal first (channel order per GET /v1/lights)
+f32 LE ×N  channel values, one per set bit, lowest ordinal first (channel order per GET /v1/lights)
 ```
 
 ---
@@ -549,9 +552,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   -d '{"type":"js","script":"function update(s){ return s; }","position":"top"}' \
   http://localhost:8080/v1/scene/shader
 
-# Merge roomtone (delta: only light 1 warm is touched)
+# Merge roomtone (delta: only light 1's brightness is touched)
 curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"lights":{"1":{"warm":255}}}' http://localhost:8080/v1/shader/0
+  -d '{"lights":{"1":{"brightness":1}}}' http://localhost:8080/v1/shader/0
 
 # Mute shader 2
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
