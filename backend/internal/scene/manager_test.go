@@ -243,9 +243,15 @@ func TestMutedNodeOutputIsDiscarded(t *testing.T) {
 	}
 	bridged, bridgedSeq := m.boxes[1].Get()
 
-	// A muted sandbox still returns state; it must be discarded, not stored.
-	// Passing a garbage payload proves the discard happens before any decode.
+	// A muted sandbox still returns state; it's decoded (for Changing) but
+	// discarded, never stored. Neither an undecodable payload nor a real one
+	// may touch the mailbox.
 	m.handleStateResp(m.nodes[1], []byte("not a real state frame"))
+	payload, err := m.packState(&state.State{Lights: []state.LightState{{ID: 33, Channels: map[string]float32{"brightness": 9}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.handleStateResp(m.nodes[1], payload)
 
 	got, seq := m.boxes[1].Get()
 	if got != bridged {
@@ -256,6 +262,10 @@ func TestMutedNodeOutputIsDiscarded(t *testing.T) {
 	}
 	if st := m.nodes[1].getState(); st != StateRunning {
 		t.Fatalf("muted node state = %s, want running", st)
+	}
+	// What it's trying to change still counts, as for a shader masked from every light.
+	if got := m.nodes[1].changing(time.Now(), ChangeWindow); len(got) != 1 || got[0] != 33 {
+		t.Fatalf("muted changing = %v, want [33]", got)
 	}
 }
 
@@ -314,6 +324,93 @@ func TestHandleStateRespPersistsUntouched(t *testing.T) {
 	// Light 33 (the "other room"): entirely untouched -> must be unchanged.
 	if byID[33]["brightness"] != 250 {
 		t.Fatalf("light33 brightness = %v, want 250 (must persist)", byID[33]["brightness"])
+	}
+}
+
+// TestSetMask ensures a mask is kept (sorted, once each, on the descriptor),
+// cleared by an empty list, and refused for the roomtone and unknown shaders.
+func TestSetMask(t *testing.T) {
+	m := sceneTestManager(t)
+	id, _ := m.AddShader("js", "s1", 1, "u")
+	if !m.SetMask(id, []int{33, 1, 33}) {
+		t.Fatal("mask failed")
+	}
+	if d, _ := m.GetShader(id); len(d.Mask) != 2 || d.Mask[0] != 1 || d.Mask[1] != 33 {
+		t.Fatalf("mask = %v, want [1 33]", d.Mask)
+	}
+	if !m.SetMask(id, nil) {
+		t.Fatal("clearing the mask failed")
+	}
+	if d, _ := m.GetShader(id); d.Mask != nil {
+		t.Fatalf("mask = %v, want none", d.Mask)
+	}
+	if m.SetMask(0, []int{1}) {
+		t.Fatal("mask roomtone should fail")
+	}
+	if m.SetMask(999, []int{1}) {
+		t.Fatal("mask unknown should fail")
+	}
+}
+
+// TestMaskedLightsKeepTheirInput: a shader masked from light 1 still changes
+// light 33, but light 1 comes out exactly as its input had it. Both are
+// reported as changing: that's what it's trying to change, before its mask.
+func TestMaskedLightsKeepTheirInput(t *testing.T) {
+	m := sceneTestManager(t)
+	m.mu.Lock()
+	m.nodes = append(m.nodes, newNode(7, TypeJS, "u"))
+	m.boxes = append(m.boxes, &Mailbox{})
+	m.rebuildMailboxesLocked()
+	m.mu.Unlock()
+	mask := map[int]struct{}{1: {}}
+	m.nodes[1].mask.Store(&mask)
+
+	m.boxes[0].Set(&state.State{InitialTime: 42, Lights: []state.LightState{
+		{ID: 1, Channels: map[string]float32{"red": 200, "green": 100, "blue": 50, "cold": 30, "warm": 20}},
+		{ID: 33, Channels: map[string]float32{"brightness": 250}},
+	}})
+	delta := &state.State{InitialTime: 42, Lights: []state.LightState{
+		{ID: 1, Channels: map[string]float32{"red": 7}},
+		{ID: 33, Channels: map[string]float32{"brightness": 9}},
+	}}
+	payload, err := m.packState(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.handleStateResp(m.nodes[1], payload)
+
+	out, _ := m.boxes[1].Get()
+	byID := map[int]map[string]float32{}
+	for _, ls := range out.Lights {
+		byID[ls.ID] = ls.Channels
+	}
+	if l1 := byID[1]; l1["red"] != 200 || l1["green"] != 100 || l1["warm"] != 20 {
+		t.Fatalf("masked light 1 = %v, want its input untouched", l1)
+	}
+	if byID[33]["brightness"] != 9 {
+		t.Fatalf("light 33 brightness = %v, want 9 (not masked)", byID[33]["brightness"])
+	}
+	if got := m.nodes[1].changing(time.Now(), ChangeWindow); len(got) != 2 || got[0] != 1 || got[1] != 33 {
+		t.Fatalf("changing = %v, want [1 33]", got)
+	}
+}
+
+// TestChangingForgetsOldChanges: a light the shader set to what it already
+// was never counts, and one it changed drops out once ChangeWindow passes.
+func TestChangingForgetsOldChanges(t *testing.T) {
+	n := newNode(7, TypeJS, "u")
+	in := map[int]map[string]float32{1: {"brightness": 5}, 33: {"brightness": 5}}
+	st := &state.State{Lights: []state.LightState{
+		{ID: 1, Channels: map[string]float32{"brightness": 6}},
+		{ID: 33, Channels: map[string]float32{"brightness": 5}},
+	}}
+	t0 := time.Now()
+	n.noteChanges(st, in, t0)
+	if got := n.changing(t0.Add(ChangeWindow/2), ChangeWindow); len(got) != 1 || got[0] != 1 {
+		t.Fatalf("changing = %v, want [1]", got)
+	}
+	if got := n.changing(t0.Add(2*ChangeWindow), ChangeWindow); len(got) != 0 {
+		t.Fatalf("changing after the window = %v, want none", got)
 	}
 }
 

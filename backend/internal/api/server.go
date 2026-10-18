@@ -125,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/shader/{id}", s.authenticate(s.deleteShader))
 	mux.HandleFunc("POST /v1/shader/{id}/position", s.authenticate(s.moveShader))
 	mux.HandleFunc("POST /v1/shader/{id}/muted", s.authenticate(s.setMuted))
+	mux.HandleFunc("POST /v1/shader/{id}/mask", s.authenticate(s.setMask))
 	mux.HandleFunc("GET /v1/lights", s.authenticate(s.getLights))
 	mux.HandleFunc("GET /v1/tokens", s.authenticate(s.requireMint(s.listTokens)))
 	mux.HandleFunc("POST /v1/tokens", s.authenticate(s.requireMint(s.mintToken)))

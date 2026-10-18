@@ -81,6 +81,8 @@ present; contents key off it (`script` for `"js"`, `template` for `"roomtone"`).
 | `template` | object | roomtone | `{"lights": {<light_id>: {<channel>: <number>}}}`; omitted on shaders |
 | `state` | string | yes | `running` \| `error` \| `restarting` |
 | `muted` | bool | yes | |
+| `mask` | int[] | shaders, when set | light ids this shader may not change: on them its output is its input (`POST /v1/shader/{id}/mask`); sorted; omitted when empty |
+| `changing` | int[] | shaders, when any | light ids this shader is trying to change: where its output differed from its input within the last second, **before** its `mask` or mute. Subtract the mask (everything, if muted) for what it actually changes. Sorted; omitted when none |
 | `error` | string | only in `error` state | omitted otherwise |
 | `ports` | array | shaders | `[{proto, host, port, multicast?}]` — sockets currently held by the sandbox; omitted when empty |
 | `respawns` | int | shaders | live process restarts; `-1` on roomtone (no sandbox) |
@@ -113,6 +115,8 @@ Example:
     "script": "function update(state) { ... }",
     "state": "running",
     "muted": false,
+    "mask": [64],
+    "changing": [1, 2, 3],
     "ports": [ { "proto": "udp", "host": "0.0.0.0", "port": 41234 } ],
     "respawns": 0,
     "created_by": "alice",
@@ -315,7 +319,8 @@ Move a shader to an absolute position. Request/`position` rules as in §4.1 crea
 
 #### POST `/v1/shader/{id}/muted`
 
-Mute/unmute a shader (pauses its output; it keeps executing).
+Mute/unmute a shader (pauses its output, as if masked from every light; it keeps
+executing, and its `changing` still reports what it's trying to change).
 
 Request:
 
@@ -329,6 +334,26 @@ Request:
 | `400` | `bad_body` — `muted` missing (field is required) |
 | `404` | `not_found` |
 | `409` | `roomtone` — "roomtone cannot be muted" |
+
+#### POST `/v1/shader/{id}/mask`
+
+Set the lights a shader may not change, replacing its whole mask. On a masked light the
+shader's output is discarded and its input passes through, as if it were muted for just
+that light; it keeps executing, and the light is still in its `changing` while it's
+trying to change it. `[]` clears the mask.
+
+Request:
+
+```json
+{ "mask": [64, 65] }
+```
+
+| Status | Body |
+|---|---|
+| `204` | — |
+| `400` | `bad_body` — `mask` missing (field is required), or names a light that doesn't exist |
+| `404` | `not_found` |
+| `409` | `roomtone` — "roomtone cannot be masked" |
 
 ### 4.3 Lights
 
@@ -492,7 +517,7 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 
 | Status | Code | Trigger |
 |---|---|---|
-| `400` | `bad_body` | malformed JSON; missing required field (`muted`) |
+| `400` | `bad_body` | malformed JSON; missing required field (`muted`, `mask`); `mask` names an unknown light |
 | `400` | `js_compile` | script failed sandbox `--check` compile |
 | `400` | `bad_template` | roomtone PUT names an unknown light id or channel |
 | `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
@@ -500,7 +525,7 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `401` | `unauthorized` | missing / unrecognized token |
 | `403` | `forbidden` | action requires `mint` permission |
 | `404` | `not_found` | unknown shader / token / non-numeric shader id |
-| `409` | `roomtone` | protected operation on id 0 (delete/position/mute) |
+| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask) |
 | `413` | `too_large` | request body > 256 KiB |
 | `500` | `internal` | unexpected server failure |
 | `503` | `service` | auth provider unavailable |
@@ -532,11 +557,12 @@ Every mutating request appends one JSON line per action to the audit destination
 | `action` | string | see below |
 | `shader_id` | int64 | scene/shader actions |
 | `from`, `to` | string | `shader.move` only |
+| `lights` | int | `shader.mask` only: how many lights the new mask names |
 | `token_id` | string | `token.mint` / `token.revoke` |
 | `target` | string | `token.mint` (the new token's name) |
 
 Actions: `scene.delete`, `scene.create`, `shader.put`, `shader.delete`, `shader.move`,
-`shader.mute`, `shader.unmute`, `roomtone.set` (only when the body names ≥ 1 light),
+`shader.mute`, `shader.unmute`, `shader.mask`, `roomtone.set` (only when the body names ≥ 1 light),
 `token.mint`, `token.revoke` (one line **per** revoked id, cascaded descendants
 included).
 

@@ -204,6 +204,44 @@ func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// setMask replaces the lights a shader may not change: its whole mask, by
+// light id ([] clears it).
+func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
+	idn, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	actor, _ := identityFrom(r.Context())
+	if idn == 0 {
+		writeErr(w, http.StatusConflict, "roomtone", "roomtone cannot be masked")
+		return
+	}
+	var body struct {
+		Mask *[]int `json:"mask"`
+	}
+	if err := jsonLimit(r, &body); err != nil {
+		s.bodyErr(w, err)
+		return
+	}
+	if body.Mask == nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", "mask required")
+		return
+	}
+	lights := s.mgr.Layout().Lights
+	for _, id := range *body.Mask {
+		if _, ok := lights[id]; !ok {
+			writeErr(w, http.StatusBadRequest, "bad_body", fmt.Sprintf("no light %d", id))
+			return
+		}
+	}
+	if !s.mgr.SetMask(idn, *body.Mask) {
+		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+		return
+	}
+	s.auditLine(actor, "shader.mask", map[string]any{"shader_id": idn, "lights": len(*body.Mask)})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 	cfg := s.mgr.Config()
 	// Channels are an ordered list of names, so WS decoders can map ordinal
