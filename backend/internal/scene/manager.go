@@ -346,13 +346,14 @@ func (m *Manager) rebuildMailboxesLocked() {
 // --- worker callbacks ---
 
 func (m *Manager) handleStateResp(n *node, payload []byte) {
-	if n.muted.Load() {
-		// Muted shaders are a pipeline bypass (§8.1/§8.2): their output is
-		// discarded at the mailbox. The pump already bridges upstream into
-		// this node's output mailbox, so a late-arriving own-state must never
-		// overwrite it. The node still executes, so report it running.
+	// Muted shaders are a pipeline bypass (§8.1/§8.2), as if masked from
+	// every light: their output is discarded at the mailbox. The pump already
+	// bridges upstream into this node's output mailbox, so a late-arriving
+	// own-state must never overwrite it. The node still executes, so report
+	// it running, and still note what it's trying to change (Changing).
+	muted := n.muted.Load()
+	if muted {
 		n.setState(StateRunning)
-		return
 	}
 	st, err := state.Unpack(payload, m.layout)
 	if err != nil {
@@ -370,9 +371,18 @@ func (m *Manager) handleStateResp(n *node, payload []byte) {
 		}
 	}
 	state.Merge(st, prev, m.layout)
+	// What the shader is trying to change, before its mask or mute
+	// (ShaderDescriptor.Changing); then masked lights get their input back.
+	in := byLight(prev)
+	now := time.Now()
+	n.noteChanges(st, in, now)
+	if muted {
+		return
+	}
+	n.applyMask(st, in)
 	n.out.Load().Set(st)
 	if p := m.probe; p != nil {
-		p.Out(n.id, time.Now(), st.InitialTime)
+		p.Out(n.id, now, st.InitialTime)
 	}
 	n.setState(StateRunning)
 }
@@ -568,6 +578,27 @@ func (m *Manager) SetMuted(id int64, muted bool) bool {
 		return false
 	}
 	n.muted.Store(muted)
+	return true
+}
+
+// SetMask sets the lights a shader may not change, replacing its mask; an
+// empty list clears it (roomtone rejected). Callers check the ids are lights.
+func (m *Manager) SetMask(id int64, lights []int) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := m.nodeAt(id)
+	if n == nil || n.isRoom {
+		return false
+	}
+	if len(lights) == 0 {
+		n.mask.Store(nil)
+		return true
+	}
+	set := make(map[int]struct{}, len(lights))
+	for _, l := range lights {
+		set[l] = struct{}{}
+	}
+	n.mask.Store(&set)
 	return true
 }
 

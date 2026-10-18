@@ -1,6 +1,7 @@
 package scene
 
 import (
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -60,6 +61,17 @@ type node struct {
 	// means the running script is already lkg (or nothing is in flight).
 	changedAt time.Time
 	muted     atomic.Bool
+	// mask is the lights this shader may not change: on them its output is
+	// replaced by its input, as if it were muted for just those lights. A
+	// set of light ids, swapped whole (never mutated after publication), so
+	// the worker path reads it without the Manager lock; nil means none.
+	mask atomic.Pointer[map[int]struct{}]
+	// lastChanged is when this shader's output last differed from its input
+	// before its mask or mute, by light id (ShaderDescriptor.Changing):
+	// what it's trying to change. Written on the worker path and read by
+	// Snapshot, so it has its own lock.
+	lastChangedMu sync.Mutex
+	lastChanged   map[int]time.Time
 	state  atomic.Value // StateRunning|StateError|StateRestarting
 	errStr string
 	uptime atomic.Uint64 // last STATUS uptime_s (§5.2)
@@ -96,6 +108,101 @@ func newRoom() *node {
 	n := newNode(0, TypeRoomtone, "system")
 	n.isRoom = true
 	return n
+}
+
+// byLight indexes a state's channels by light id; nil for a nil state.
+func byLight(s *state.State) map[int]map[string]float32 {
+	if s == nil {
+		return nil
+	}
+	out := make(map[int]map[string]float32, len(s.Lights))
+	for _, ls := range s.Lights {
+		out[ls.ID] = ls.Channels
+	}
+	return out
+}
+
+// applyMask puts the input back on every light the shader is masked from,
+// so its output there is exactly what it was given. A masked light that's
+// nowhere in the input goes to zero, as Merge would leave it.
+func (n *node) applyMask(st *state.State, in map[int]map[string]float32) {
+	mask := n.mask.Load()
+	if mask == nil {
+		return
+	}
+	for i, ls := range st.Lights {
+		if _, masked := (*mask)[ls.ID]; !masked {
+			continue
+		}
+		if ch, ok := in[ls.ID]; ok {
+			// Frozen after publication, so sharing it is safe (as Merge does).
+			st.Lights[i].Channels = ch
+			continue
+		}
+		zero := make(map[string]float32, len(ls.Channels))
+		for name := range ls.Channels {
+			zero[name] = 0
+		}
+		st.Lights[i].Channels = zero
+	}
+}
+
+// noteChanges records, for each light whose output differs from its input,
+// that the shader changed it at `now`.
+func (n *node) noteChanges(st *state.State, in map[int]map[string]float32, now time.Time) {
+	n.lastChangedMu.Lock()
+	defer n.lastChangedMu.Unlock()
+	for _, ls := range st.Lights {
+		if sameChannels(ls.Channels, in[ls.ID]) {
+			continue
+		}
+		if n.lastChanged == nil {
+			n.lastChanged = make(map[int]time.Time)
+		}
+		n.lastChanged[ls.ID] = now
+	}
+}
+
+// sameChannels reports whether out has the values of in, a channel missing
+// from in counting as zero (as Merge fills it).
+func sameChannels(out, in map[string]float32) bool {
+	for name, v := range out {
+		if in[name] != v {
+			return false
+		}
+	}
+	return true
+}
+
+// changing returns the lights the shader changed within `window` of `now`,
+// sorted, forgetting older ones.
+func (n *node) changing(now time.Time, window time.Duration) []int {
+	n.lastChangedMu.Lock()
+	defer n.lastChangedMu.Unlock()
+	var out []int
+	for id, at := range n.lastChanged {
+		if now.Sub(at) <= window {
+			out = append(out, id)
+		} else {
+			delete(n.lastChanged, id)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// maskIDs returns the masked lights, sorted; nil when none.
+func (n *node) maskIDs() []int {
+	mask := n.mask.Load()
+	if mask == nil {
+		return nil
+	}
+	out := make([]int, 0, len(*mask))
+	for id := range *mask {
+		out = append(out, id)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func (n *node) setState(s string) { n.state.Store(s) }

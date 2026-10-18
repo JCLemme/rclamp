@@ -189,6 +189,22 @@ func TestAPIFlow(t *testing.T) {
 		t.Fatalf("muted not reflected: %s", body)
 	}
 
+	// mask it from light 33; a light that doesn't exist, and the roomtone, are refused
+	code, _ = do(t, ts, "POST", "/v1/shader/"+itoa(id)+"/mask", `{"mask":[33]}`)
+	if code != 204 {
+		t.Fatalf("mask: %d", code)
+	}
+	code, body = do(t, ts, "GET", "/v1/scene", "")
+	if !strings.Contains(body, `"mask":[33]`) {
+		t.Fatalf("mask not reflected: %s", body)
+	}
+	if code, _ = do(t, ts, "POST", "/v1/shader/"+itoa(id)+"/mask", `{"mask":[2]}`); code != http.StatusBadRequest {
+		t.Fatalf("mask an unknown light: %d, want 400", code)
+	}
+	if code, _ = do(t, ts, "POST", "/v1/shader/0/mask", `{"mask":[1]}`); code != http.StatusConflict {
+		t.Fatalf("mask the roomtone: %d, want 409", code)
+	}
+
 	// move to top
 	code, _ = do(t, ts, "POST", "/v1/shader/"+itoa(id)+"/position", `{"position":"top"}`)
 	if code != 204 {
