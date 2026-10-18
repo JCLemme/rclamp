@@ -24,6 +24,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"arclamp/internal/codec"
 	"arclamp/internal/state"
@@ -43,6 +44,16 @@ const (
 	// pattern, but a dead connection must not pin a worker forever).
 	FetchTimeout = 30 * time.Second
 	HeartbeatEvery = time.Second
+	// EvalDeadline bounds one EVAL (POST /v1/shader/{id}/eval). Same budget
+	// as update(): a runaway statement is terminated like a hung tick, which
+	// poisons the isolate and respawns the process.
+	EvalDeadline = 100 * time.Millisecond
+	// evalQueue caps EVAL requests waiting for the Run loop; past it readLoop
+	// answers busy at once instead of buffering without bound.
+	evalQueue = 16
+	// MaxEvalResult caps the EVAL_RESP message. A result near the 16 MiB frame
+	// cap would make the orchestrator's ReadFrame fail and drop the pipe.
+	MaxEvalResult = 64 << 10
 	// idlePoll is the sandbox's idle wake granularity between master beats.
 	// The orchestrator sends a STATE beat every pumpInterval; a short poll
 	// captures each beat within ~1ms of arrival (so render cadence tracks the
@@ -66,6 +77,7 @@ type Runner struct {
 	scriptCh chan []byte
 	stateCh  chan *state.State
 	fetchCh  chan fetchResult
+	evalCh   chan evalReq
 
 	updateFn *v8.Function
 	failed   bool
@@ -178,6 +190,7 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		scriptCh:   make(chan []byte, 1),
 		stateCh:    make(chan *state.State, 1),
 		fetchCh:    make(chan fetchResult, 64),
+		evalCh:     make(chan evalReq, evalQueue),
 		timers:     timerHeap{},
 		timerIdx:   map[int64]int{},
 		pending:    map[int64]*v8.PromiseResolver{},
@@ -256,6 +269,18 @@ func (r *Runner) Run() error {
 			beat = true
 		case fr := <-r.fetchCh:
 			r.resolveFetch(fr)
+		case ev := <-r.evalCh:
+			// A coalesced SET_SCRIPT queueing behind the EVAL on the wire
+			// must apply first, or the statement runs against a context with
+			// no shader loaded (the -race-order select pick): evals always
+			// see the newest installed script.
+			select {
+			case raw := <-r.scriptCh:
+				r.applyScript(raw)
+				beat = true
+			default:
+			}
+			r.runEval(ev)
 		default:
 		}
 
@@ -333,6 +358,17 @@ func (r *Runner) readLoop() {
 			default:
 				<-r.stateCh
 				r.stateCh <- st
+			}
+		case codec.TypeEval:
+			id, code, err := codec.ParseEval(fr.Payload)
+			if err != nil {
+				r.logInfo("bad eval frame: " + err.Error())
+				continue
+			}
+			select {
+			case r.evalCh <- evalReq{id: id, code: code}:
+			default:
+				_ = r.writeOut(codec.TypeEvalResp, codec.EvalRespPayload(id, codec.EvalBusy, "sandbox eval queue full"))
 			}
 		}
 	}
@@ -620,11 +656,15 @@ func (r *Runner) updateFailure(err error) {
 	r.logErrorf("update error: %v", err)
 	_ = r.writeOut(codec.TypeError, []byte(err.Error()))
 	r.failed = true
+	r.poisonIfTerminated(err)
+}
+
+// poisonIfTerminated signals Run to wind down when v8go terminated execution
+// (watchdog deadline or the hard heap cap): the isolate is poisoned and must
+// not be reused (clean#30), so the orchestrator respawns a fresh process
+// rather than hanging on the dead isolate.
+func (r *Runner) poisonIfTerminated(err error) {
 	if msg := err.Error(); strings.HasPrefix(msg, "ExecutionTerminated") || r.iso.IsExecutionTerminating() {
-		// v8go terminated execution (watchdog deadline or the hard heap cap);
-		// the isolate is poisoned and must not be reused (clean#30). Signal Run
-		// to wind down so the orchestrator respawns a fresh process rather than
-		// hanging on the dead isolate.
 		select {
 		case <-r.terminated:
 		default:
@@ -639,13 +679,58 @@ func (r *Runner) updateFailure(err error) {
 // must respawn the process.
 func (r *Runner) timerError(err error) {
 	r.logErrorf("timer error: %v", err)
-	if msg := err.Error(); strings.HasPrefix(msg, "ExecutionTerminated") || r.iso.IsExecutionTerminating() {
-		select {
-		case <-r.terminated:
-		default:
-			close(r.terminated)
-		}
+	r.poisonIfTerminated(err)
+}
+
+type evalReq struct {
+	id   uint32
+	code string
+}
+
+// runEval runs one EVAL statement in the shader's live context — the same
+// globals update() sees — under the watchdog, and answers with its result.
+// A thrown error is a result (EvalOK clear), not a shader failure: the shader
+// keeps running. Only a watchdog/heap termination kills the process.
+func (r *Runner) runEval(ev evalReq) {
+	r.tickRunning.Store(true)
+	r.tickDeadline.Store(time.Now().Add(EvalDeadline).UnixNano())
+	val, err := r.ctx.RunScript(ev.code, "eval.js")
+	r.tickRunning.Store(false)
+	if err != nil {
+		r.replyEval(ev.id, 0, err.Error())
+		r.poisonIfTerminated(err)
+		return
 	}
+	defer val.Release()
+	r.replyEval(ev.id, codec.EvalOK, r.describe(val))
+}
+
+// describe renders an eval result: JSON where JSON can say it (so a string
+// comes back quoted and distinguishable from a number), else V8's own
+// rendering (undefined, functions, symbols, BigInts, cycles).
+func (r *Runner) describe(val *v8.Value) string {
+	if val.IsUndefined() || val.IsFunction() || val.IsSymbol() || val.IsBigInt() {
+		return val.DetailString()
+	}
+	s, err := v8.JSONStringify(r.ctx, val)
+	if err != nil {
+		return val.DetailString()
+	}
+	return s
+}
+
+// replyEval writes the EVAL_RESP, cutting the message to MaxEvalResult on a
+// UTF-8 boundary.
+func (r *Runner) replyEval(id uint32, flags uint8, msg string) {
+	if len(msg) > MaxEvalResult {
+		cut := MaxEvalResult
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
+		flags |= codec.EvalTruncated
+	}
+	_ = r.writeOut(codec.TypeEvalResp, codec.EvalRespPayload(id, flags, msg))
 }
 
 // --- timers (V8 thread only) ---

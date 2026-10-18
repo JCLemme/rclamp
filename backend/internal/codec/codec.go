@@ -20,6 +20,8 @@ const (
 	TypeLog       = 0x07 // sandbox ->        console string
 	TypeStatus    = 0x08 // sandbox ->        STATUS heartbeat
 	TypeSockets   = 0x09 // sandbox ->        sockets the shader holds (additive)
+	TypeEval      = 0x0A // -> sandbox        u32 req id + JS source to run (additive)
+	TypeEvalResp  = 0x0B // sandbox ->        u32 req id + u8 flags + result string
 )
 
 // Frame is a decoded envelope.
@@ -98,4 +100,45 @@ func ParseStatus(p []byte) (uptimeS uint32, lastTickMs uint16, cpuPct uint8, err
 	lastTickMs = binary.LittleEndian.Uint16(p[4:])
 	cpuPct = p[6]
 	return
+}
+
+// EVAL_RESP flag bits.
+const (
+	EvalOK        = 0x01 // the code completed; the message is its result (else the error)
+	EvalTruncated = 0x02 // the message was cut to the sandbox's result cap
+	EvalBusy      = 0x04 // the sandbox's eval queue was full; the code never ran
+)
+
+// EvalPayload builds an EVAL payload: request id (u32 LE) then the source.
+func EvalPayload(id uint32, code string) []byte {
+	b := make([]byte, 4+len(code))
+	binary.LittleEndian.PutUint32(b, id)
+	copy(b[4:], code)
+	return b
+}
+
+// ParseEval splits an EVAL payload into its request id and source.
+func ParseEval(p []byte) (id uint32, code string, err error) {
+	if len(p) < 4 {
+		return 0, "", fmt.Errorf("eval payload short")
+	}
+	return binary.LittleEndian.Uint32(p), string(p[4:]), nil
+}
+
+// EvalRespPayload builds an EVAL_RESP payload: request id (u32 LE), flags
+// (u8), then the result or error message.
+func EvalRespPayload(id uint32, flags uint8, msg string) []byte {
+	b := make([]byte, 5+len(msg))
+	binary.LittleEndian.PutUint32(b, id)
+	b[4] = flags
+	copy(b[5:], msg)
+	return b
+}
+
+// ParseEvalResp splits an EVAL_RESP payload.
+func ParseEvalResp(p []byte) (id uint32, flags uint8, msg string, err error) {
+	if len(p) < 5 {
+		return 0, 0, "", fmt.Errorf("eval response payload short")
+	}
+	return binary.LittleEndian.Uint32(p), p[4], string(p[5:]), nil
 }

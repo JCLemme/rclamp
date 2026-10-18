@@ -355,6 +355,49 @@ Request:
 | `404` | `not_found` |
 | `409` | `roomtone` — "roomtone cannot be masked" |
 
+#### POST `/v1/shader/{id}/eval`
+
+Run a JS statement in the shader's **live** sandbox context — the same globals its
+`update()` runs against. The stored script is untouched; the effects are in-memory only
+and vanish on the next sandbox respawn or reload. Each request is one top-level
+statement group (`RunScript`): `let`/`const` bindings created by an eval persist for
+later evals but can be redeclared exactly once per binding. Results render as JSON
+where JSON can express them (strings come back quoted), otherwise as V8's own
+rendering (`undefined`, function source, BigInts). Execution is bounded by the same
+100 ms watchdog as `update()`; a statement that overruns is terminated and the sandbox
+respawns.
+
+Request:
+
+```json
+{ "code": "counter = 7" }
+```
+
+Response — success (always `200`; a JS error is a result, not a transport failure):
+
+```json
+{ "ok": true, "result": "7", "truncated": false }
+```
+
+Failure inside JS:
+
+```json
+{ "ok": false, "error": "RangeError: boom" }
+```
+
+Result strings are capped at 64 KiB; longer results are cut and `truncated` is `true`.
+
+| Status | Body |
+|---|---|
+| `200` | `{ "ok": true, "result": string, "truncated": bool }` or `{ "ok": false, "error": string }` |
+| `400` | `bad_body` — `code` missing |
+| `404` | `not_found` |
+| `409` | `roomtone` — id 0 has no sandbox · `no_sandbox` — shader has no live sandbox (restarting, not yet spawned) |
+| `503` | `busy` — the sandbox's eval queue is full |
+| `504` | `timeout` — the eval did not answer within 5 s |
+
+Audited as `shader.eval` (the `code` field carries the statement).
+
 ### 4.3 Lights
 
 #### GET `/v1/lights`
@@ -525,10 +568,13 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `401` | `unauthorized` | missing / unrecognized token |
 | `403` | `forbidden` | action requires `mint` permission |
 | `404` | `not_found` | unknown shader / token / non-numeric shader id |
-| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask) |
+| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval) |
+| `409` | `no_sandbox` | `POST /eval` on a shader with no live sandbox |
 | `413` | `too_large` | request body > 256 KiB |
 | `500` | `internal` | unexpected server failure |
 | `503` | `service` | auth provider unavailable |
+| `503` | `busy` | eval queue full |
+| `504` | `timeout` | eval did not answer within 5 s |
 
 Limits & resilience notes:
 
@@ -560,9 +606,11 @@ Every mutating request appends one JSON line per action to the audit destination
 | `lights` | int | `shader.mask` only: how many lights the new mask names |
 | `token_id` | string | `token.mint` / `token.revoke` |
 | `target` | string | `token.mint` (the new token's name) |
+| `code` | string | `shader.eval` (the statement that ran) |
 
 Actions: `scene.delete`, `scene.create`, `shader.put`, `shader.delete`, `shader.move`,
-`shader.mute`, `shader.unmute`, `shader.mask`, `roomtone.set` (only when the body names ≥ 1 light),
+`shader.mute`, `shader.unmute`, `shader.mask`, `shader.eval`,
+`roomtone.set` (only when the body names ≥ 1 light),
 `token.mint`, `token.revoke` (one line **per** revoked id, cascaded descendants
 included).
 

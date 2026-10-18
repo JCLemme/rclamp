@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/shader/{id}/position", s.authenticate(s.moveShader))
 	mux.HandleFunc("POST /v1/shader/{id}/muted", s.authenticate(s.setMuted))
 	mux.HandleFunc("POST /v1/shader/{id}/mask", s.authenticate(s.setMask))
+	mux.HandleFunc("POST /v1/shader/{id}/eval", s.authenticate(s.evalShader))
 	mux.HandleFunc("GET /v1/lights", s.authenticate(s.getLights))
 	mux.HandleFunc("GET /v1/tokens", s.authenticate(s.requireMint(s.listTokens)))
 	mux.HandleFunc("POST /v1/tokens", s.authenticate(s.requireMint(s.mintToken)))
@@ -246,6 +247,8 @@ func (s *Server) auditLine(id auth.Identity, action string, extra map[string]any
 	rec := record{Ts: time.Now().UTC().Format(time.RFC3339), User: user, Action: action}
 	for k, v := range extra {
 		switch k {
+		case "code":
+			rec.Code = fmt.Sprint(v)
 		case "token_id":
 			rec.TokenID = fmt.Sprint(v)
 		case "target":
@@ -281,4 +284,5 @@ type record struct {
 	To         string `json:"to,omitempty"`
 	TokenID    string `json:"token_id,omitempty"`
 	TargetName string `json:"target,omitempty"`
+	Code       string `json:"code,omitempty"` // shader.eval: the statement that ran
 }

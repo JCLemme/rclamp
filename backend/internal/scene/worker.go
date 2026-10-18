@@ -51,6 +51,14 @@ type worker struct {
 	qmu     sync.Mutex
 	pending []workerCmd
 
+	// evalQ holds evals (eval.go) waiting for the run loop; dispatchEvals
+	// drains it, same ownership as pending, and evalPending tracks the ones
+	// written to the current process, keyed by wire id (evalSeq, never reused
+	// within a worker so a replaced process's late answer matches nothing).
+	evalQ       []*evalReq
+	evalPending map[uint32]*evalReq
+	evalSeq     uint32
+
 	cmdMu    sync.Mutex
 	proc     *exec.Cmd
 	stdin    io.WriteCloser
@@ -166,6 +174,9 @@ func (w *worker) drainCmds() (stopped bool) {
 			return true
 		}
 	}
+	// Evals ride the same wake as commands; ordered after them, so a script
+	// change is written (and replays) before any new statement runs.
+	w.dispatchEvals()
 	// Fire any respawn whose backoff came due while the queue drained (or
 	// earlier — no processes exist to wake us otherwise). Called every beat,
 	// so a pending spawn lands on the first beat past its due time.
@@ -430,6 +441,7 @@ func (w *worker) stopGracefully() {
 	w.stdin = nil
 	w.procExit = nil
 	w.cmdMu.Unlock()
+	w.failEvals()
 	if proc == nil || proc.Process == nil {
 		if stdin != nil {
 			_ = stdin.Close()
@@ -462,6 +474,7 @@ func (w *worker) stopProcess() {
 	w.stdin = nil
 	w.procExit = nil
 	w.cmdMu.Unlock()
+	w.failEvals()
 	// The process is (or is about to be) gone; its sockets died with it.
 	w.n.ports.Store(nil)
 }
@@ -495,5 +508,7 @@ func (w *worker) handleFrame(f codec.Frame) {
 		w.mgr.handleSockets(n, f.Payload)
 	case codec.TypeHello:
 		// Sandbox ready; script already pushed at spawn.
+	case codec.TypeEvalResp:
+		w.handleEvalResp(f.Payload)
 	}
 }

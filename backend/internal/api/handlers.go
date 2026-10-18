@@ -277,6 +277,60 @@ func (s *Server) getHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// evalShader runs a JS statement in the shader's live sandbox context
+// (§10.1): the same globals its update() sees, without touching the stored
+// script. A JS exception or compile error is a 200 with ok:false — those are
+// results, not transport failures. Live state only: a respawn discards it.
+func (s *Server) evalShader(w http.ResponseWriter, r *http.Request) {
+	idn, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	actor, _ := identityFrom(r.Context())
+	var body struct {
+		Code *string `json:"code"`
+	}
+	if err := jsonLimit(r, &body); err != nil {
+		s.bodyErr(w, err)
+		return
+	}
+	if body.Code == nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", "code required")
+		return
+	}
+	s.auditLine(actor, "shader.eval", map[string]any{"shader_id": idn, "code": *body.Code})
+	ctx, cancel := context.WithTimeout(r.Context(), evalTimeout)
+	defer cancel()
+	res, err := s.mgr.Eval(ctx, idn, *body.Code)
+	if err != nil {
+		switch {
+		case errors.Is(err, scene.ErrNotFound):
+			writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+		case errors.Is(err, scene.ErrRoomtone):
+			writeErr(w, http.StatusConflict, "roomtone", "roomtone has no sandbox")
+		case errors.Is(err, scene.ErrBusy):
+			writeErr(w, http.StatusServiceUnavailable, "busy", err.Error())
+		case errors.Is(err, context.DeadlineExceeded):
+			writeErr(w, http.StatusGatewayTimeout, "timeout", "eval timed out")
+		default:
+			// ctx.Canceled (request ended early) also lands here; the client
+			// is gone either way.
+			writeErr(w, http.StatusConflict, "no_sandbox", "shader has no live sandbox")
+		}
+		return
+	}
+	if res.OK {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": res.Value, "truncated": res.Truncated})
+	} else {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": res.Value})
+	}
+}
+
+// evalTimeout bounds one eval end to end (queueing + execution). The sandbox
+// watchdog bounds the JS itself at EvalDeadline; this covers delivery. A var,
+// not a const, so the timeout test doesn't burn five seconds.
+var evalTimeout = 5 * time.Second
+
 // --- helpers ---
 
 // pathID parses the {id} path segment. A non-numeric id names no shader and

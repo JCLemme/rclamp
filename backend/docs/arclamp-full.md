@@ -622,6 +622,8 @@ multi-byte integer fields (explicit in the codec).
 | 0x07 | `LOG` | sandbox→ | string from `console` |
 | 0x08 | `STATUS` | sandbox→ | u32 uptime_s (LE) · u16 last_tick_ms (LE) · u8 cpu_pct |
 | 0x09 | `SOCKETS` | sandbox→ | JSON: the shader's currently held sockets (§5.7); emitted on bind/close only |
+| 0x0A | `EVAL` | →sandbox | u32 req id (LE) + JS source: run in the shader's live context (POST `/v1/shader/{id}/eval`, §10.1); queue-full is answered `EVAL_RESP` busy at once |
+| 0x0B | `EVAL_RESP` | sandbox→ | u32 req id (LE) + u8 flags (bit0 ok · bit1 truncated · bit2 busy) + result/error string (≤64 KiB) |
 
 **STATUS payload** — one heartbeat every ~1 s (§5.2): `uptime_s` (u32 LE, seconds since the
 sandbox process started — wide enough that it cannot overflow in practice, ≈136 years),
@@ -866,6 +868,8 @@ PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
 DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)
 POST   /v1/shader/{id}/position  body: {"position": <int|"top"|"bottom">}
 POST   /v1/shader/{id}/muted     body: {"muted": bool}   (id=0 → 409)
+POST   /v1/shader/{id}/eval      body: {"code": "…"} → statement runs in the shader's live sandbox
+                                 context; 200 {"ok", "result"|"error"} or 409 no_sandbox/503 busy/504 timeout
 GET    /v1/lights           → config lights (id, type, channels)
 GET    /v1/scene/ws         → websocket state stream (binary frames)   [sink]
 GET    /v1/scene/health     → per-node runtime state (running/error/restarting), uptime
@@ -945,8 +949,8 @@ origin check (Section 9) follows the same dev allowlist.
 
 - `slog` JSON to stdout. Structured keys: `ts`, `level`, `svc`, `action`.
 - A dedicated `audit.log` line per mutating request: `{"ts", "user": <identity>, "action":
-  "scene.create"|"shader.put"|"shader.move"|"shader.mute"|"shader.unmute"|"roomtone.set",
-  "shader_id", "from", "to"}`. The auth middleware injects the identity into the
+  "scene.create"|"shader.put"|"shader.move"|"shader.mute"|"shader.unmute"|"shader.eval"|"roomtone.set",
+  "shader_id", "from", "to", "code" (eval only)}`. The auth middleware injects the identity into the
   `context`; handlers' mutating branches write the audit line (so deletion is also
   audited).
 - Shader `console.log` is forwarded as `slog` with `shader_id`, prefixed so pipe in a non-JSON
