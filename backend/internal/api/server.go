@@ -38,6 +38,9 @@ type Server struct {
 
 	radioHealth func() []RadioHealth
 	dryRun      bool
+
+	// The event streams' watchers (events.go).
+	sceneEvents, healthEvents *watch
 }
 
 // RadioHealth is one base station's projection of broadcast.Stats, for the
@@ -96,6 +99,9 @@ func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, store *a
 	// per-request write to the shared upgrader would race concurrent
 	// handshakes.
 	ws.SetCheckOrigin(func(r *http.Request) bool { return s.allowedOrigin(r) != "" })
+	ws.SetShaderBits(mgr.ShaderBits)
+	s.sceneEvents = sceneWatch(mgr)
+	s.healthEvents = healthWatch(func() any { return s.health() })
 	return s
 }
 
@@ -127,12 +133,15 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/shader/{id}/muted", s.authenticate(s.setMuted))
 	mux.HandleFunc("POST /v1/shader/{id}/mask", s.authenticate(s.setMask))
 	mux.HandleFunc("POST /v1/shader/{id}/eval", s.authenticate(s.evalShader))
+	mux.HandleFunc("GET /v1/shader/{id}/logs", s.authenticateStream(s.getShaderLogs))
 	mux.HandleFunc("GET /v1/lights", s.authenticate(s.getLights))
 	mux.HandleFunc("GET /v1/tokens", s.authenticate(s.requireMint(s.listTokens)))
 	mux.HandleFunc("POST /v1/tokens", s.authenticate(s.requireMint(s.mintToken)))
 	mux.HandleFunc("DELETE /v1/tokens/{id}", s.authenticate(s.requireMint(s.revokeToken)))
-	mux.HandleFunc("GET /v1/scene/ws", s.authenticateWS(s.wsHandler))
+	mux.HandleFunc("GET /v1/scene/ws", s.authenticateStream(s.wsHandler))
+	mux.HandleFunc("GET /v1/scene/events", s.authenticateStream(s.getSceneEvents))
 	mux.HandleFunc("GET /v1/scene/health", s.authenticate(s.getHealth))
+	mux.HandleFunc("GET /v1/scene/health/events", s.authenticateStream(s.getHealthEvents))
 	return s.cors(mux)
 }
 
@@ -189,7 +198,10 @@ func (s *Server) authenticate(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *Server) authenticateWS(next http.HandlerFunc) http.HandlerFunc {
+// authenticateStream is authenticate for the websocket and the event
+// streams, which also take the token as ?access_token= (a browser's
+// WebSocket and EventSource can't set headers).
+func (s *Server) authenticateStream(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := ""
 		q := r.URL.Query()
@@ -230,12 +242,19 @@ func bearerToken(r *http.Request) string {
 // wsHandler upgrades the websocket connection. The origin policy is installed
 // once at New (same closure that gates CORS, M10.2) — a per-request write to
 // the shared upgrader would race concurrent handshakes.
+// ?include= picks what each message carries (sink.Include); without it, the
+// frames alone, as ever.
 func (s *Server) wsHandler(w http.ResponseWriter, r *http.Request) {
 	fullJSON := r.URL.Query().Get("full") == "json"
+	inc, err := sink.ParseInclude(r.URL.Query()["include"])
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_include", err.Error())
+		return
+	}
 	if id, ok := identityFrom(r.Context()); ok {
 		s.logger.Info("ws connecting", "user", id.Name())
 	}
-	s.ws.HandleUpgrade(w, r, fullJSON)
+	s.ws.HandleUpgradeWith(w, r, fullJSON, inc)
 }
 
 // auditLine emits one JSON line per mutating request (§11).

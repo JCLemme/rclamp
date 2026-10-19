@@ -266,15 +266,20 @@ func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.health())
+}
+
+// health is GET /v1/scene/health's body, and each health event's.
+func (s *Server) health() map[string]any {
 	radios := []RadioHealth{}
 	if s.radioHealth != nil {
 		radios = s.radioHealth()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	return map[string]any{
 		"nodes":   s.mgr.HealthReport(),
 		"radios":  radios,
 		"dry_run": s.dryRun,
-	})
+	}
 }
 
 // evalShader runs a JS statement in the shader's live sandbox context

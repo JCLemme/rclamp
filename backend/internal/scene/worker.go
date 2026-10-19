@@ -504,6 +504,8 @@ func (w *worker) handleFrame(f codec.Frame) {
 		w.mgr.handleError(n, string(f.Payload))
 	case codec.TypeLog:
 		w.mgr.Logger.Info("shader", "shader", n.id, "log", string(f.Payload))
+		level, text := consoleLine(string(f.Payload))
+		n.logs.add(level, text, time.Now())
 	case codec.TypeSockets:
 		w.mgr.handleSockets(n, f.Payload)
 	case codec.TypeHello:
