@@ -709,6 +709,58 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	waitLog(t, br, logs, "ARGS:x,7", 3*time.Second)
 }
 
+// TestSetIntervalRepeats pins setInterval re-arming after every fire (with its
+// extra args), and clearInterval working from inside the interval's own
+// callback, the usual way to stop one after N runs.
+func TestSetIntervalRepeats(t *testing.T) {
+	script := readRealPrelude(t) + `
+var n = 0;
+var id = setInterval(function (tag) {
+  n++;
+  console.log(tag + n);
+  if (n === 3) {
+    clearInterval(id);
+    setTimeout(function () { console.log('AFTER:' + n); }, 50);
+  }
+}, 5, 'TICK:');
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "TICK:3", 3*time.Second)
+	waitLog(t, br, logs, "AFTER:3", 3*time.Second)
+	for _, m := range *logs {
+		if strings.Contains(m, "TICK:4") {
+			t.Fatal("interval kept firing after clearInterval in its own callback")
+		}
+	}
+}
+
+// TestClearTimeout pins timer ids as plain Numbers that clearTimeout accepts:
+// a cleared timeout never fires.
+func TestClearTimeout(t *testing.T) {
+	script := readRealPrelude(t) + `
+var t = setTimeout(function () { console.log('CLEAR:fired'); }, 20);
+clearTimeout(t);
+setTimeout(function () { console.log('CLEAR:' + typeof t); }, 60);
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	for i := 0; i < 4; i++ {
+		commit()
+	}
+	waitLog(t, br, logs, "CLEAR:number", 3*time.Second)
+	for _, m := range *logs {
+		if strings.Contains(m, "CLEAR:fired") {
+			t.Fatal("cleared timeout fired")
+		}
+	}
+}
+
 // TestAbortSignalTimeout pins AbortSignal.timeout: a fetch with a short
 // timeout rejects with "Aborted" (not the 30s backstop).
 func TestAbortSignalTimeout(t *testing.T) {
