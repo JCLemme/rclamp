@@ -122,7 +122,10 @@ type Runner struct {
 	// resolveFetch can deregister. Both live only on the V8 thread.
 	ctrlAbort map[int64]map[int64]context.CancelFunc
 	fetchCtrl map[int64]int64
-	abortFn   *v8.Function // shared `abort` method bound onto every controller
+	// inflight holds the cancel func of every unsettled fetch, so a script
+	// reload can cancel the old script's requests. V8 thread only.
+	inflight map[int64]context.CancelFunc
+	abortFn  *v8.Function // shared `abort` method bound onto every controller
 
 	// udpSockets maps socket key -> live socket. Owned by the V8 thread
 	// (bind/recv/send/close/closeAllUDP); the per-socket reader goroutine
@@ -217,6 +220,7 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		pending:    map[int64]*v8.PromiseResolver{},
 		ctrlAbort:  map[int64]map[int64]context.CancelFunc{},
 		fetchCtrl:  map[int64]int64{},
+		inflight:   map[int64]context.CancelFunc{},
 		udpSockets: map[int64]*udpSocket{},
 		startTime:  time.Now(),
 		watchStop:  make(chan struct{}),
@@ -474,6 +478,9 @@ func (r *Runner) applyScript(raw []byte) {
 	// script bound so a hot reload re-runs setup and re-binds idempotently
 	// instead of double-binding (EADDRINUSE on the second bind).
 	r.closeAllUDP()
+	// Likewise its timers and fetches: none of the old script's code may run
+	// once the new one is in.
+	r.dropAsync()
 	script, initial, ok := parseScriptPayload(raw)
 	if !ok {
 		r.failStatus("setup", fmt.Errorf("malformed SET_SCRIPT payload"))
@@ -976,6 +983,29 @@ func (r *Runner) clearTimer(id int64) {
 	}
 }
 
+// dropAsync forgets the previous script's async work on a reload, as
+// closeAllUDP does its sockets: its timers are cleared and its in-flight
+// fetches cancelled with their promises left unsettled, so none of its code
+// runs again. A cancelled fetch's result still arrives on fetchCh, where
+// resolveFetch finds no resolver and drops it.
+func (r *Runner) dropAsync() {
+	for _, e := range r.timers {
+		e.release()
+	}
+	r.timers = timerHeap{}
+	clear(r.timerIdx)
+	for id, res := range r.pending {
+		r.retire(res.Value)
+		delete(r.pending, id)
+	}
+	for _, cancel := range r.inflight {
+		cancel()
+	}
+	clear(r.inflight)
+	clear(r.ctrlAbort)
+	clear(r.fetchCtrl)
+}
+
 // --- fetch bridge ---
 
 // resolveFetch settles the promise for a completed/aborted/failed fetch on the
@@ -994,10 +1024,11 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 		}
 		delete(r.fetchCtrl, fr.id)
 	}
+	delete(r.inflight, fr.id)
 	res := r.pending[fr.id]
 	delete(r.pending, fr.id)
 	if res == nil {
-		return
+		return // dropped by a script reload
 	}
 	// The resolver and the response are settled here and needed no longer;
 	// held, they'd pin every response body until the process exits. The
@@ -1078,15 +1109,16 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 	}
 	id := r.fetchSeq.Add(1)
 	r.pending[id] = res
-	var fetchCtx context.Context = context.Background()
-	var cancel context.CancelFunc
+	// Every fetch can be cancelled: by its AbortController, its
+	// AbortSignal.timeout(), or a script reload (dropAsync).
+	fetchCtx, cancel := context.WithCancel(context.Background())
+	r.inflight[id] = cancel
 	if signalKey != 0 {
 		m, ok := r.ctrlAbort[signalKey]
 		if !ok {
 			m = map[int64]context.CancelFunc{}
 			r.ctrlAbort[signalKey] = m
 		}
-		fetchCtx, cancel = context.WithCancel(context.Background())
 		m[id] = cancel
 		r.fetchCtrl[id] = signalKey
 	} else if timeoutMS > 0 {
@@ -1094,20 +1126,19 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		// context, so a timeout reads exactly like abort() (promise rejects
 		// "Aborted"). The controller registration stays untouched, so
 		// resolveFetch's deregistration cleans it up.
-		fetchCtx, cancel = context.WithCancel(context.Background())
-		ms := timeoutMS
-		go func(cancelfn context.CancelFunc, ms int64) {
+		go func(ms int64) {
 			t := time.NewTimer(time.Duration(ms) * time.Millisecond)
 			defer t.Stop()
-			<-t.C
-			cancelfn()
-		}(cancel, ms)
+			select {
+			case <-t.C:
+				cancel()
+			case <-fetchCtx.Done(): // finished, aborted or dropped first
+			}
+		}(timeoutMS)
 	}
 	client := &http.Client{Timeout: FetchTimeout}
-	go func(id int64, cancel context.CancelFunc) {
-		if cancel != nil {
-			defer cancel() // release the context if the worker outlives Do()
-		}
+	go func(id int64) {
+		defer cancel() // release the context once the worker is done
 		req, err := http.NewRequestWithContext(fetchCtx, method, url, strings.NewReader(body))
 		fr := fetchResult{id: id}
 		if err != nil {
@@ -1148,7 +1179,7 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		}
 		fr.headers = hdrs
 		r.fetchCh <- fr
-	}(id, cancel)
+	}(id)
 	return res.GetPromise().Value, nil
 }
 
