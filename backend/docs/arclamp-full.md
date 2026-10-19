@@ -410,10 +410,23 @@ controller whose `signal` key is registered in Go; calling `controller.abort()` 
 every in-flight request registered on that signal (a `context` cancellation on the Go
 worker), rejecting their promises with `Aborted`. A signal already aborted rejects a new
 `fetch` immediately. `AbortSignal.timeout(ms)` arms a per-fetch deadline that rejects the
-same way, without touching any controller registration. There is also a 30 s backstop
-timeout so a dead connection never pins a worker forever — the browser has no such
-default, but a shader should attach a signal for explicit cancellation. Response headers are returned lowercased (string values) and
-exposed via `Response.headers.get(name)`; `Set-Cookie` is dropped (multi-value).
+same way, without touching any controller registration.
+
+`fetch` resolves as soon as the response headers arrive; the body streams. Its worker
+reads it into a 64 KiB buffer and stops reading while that is full, so a shader that reads
+slowly slows the server down (TCP backpressure) instead of growing memory, and no byte is
+ever dropped. The prelude exposes it as `res.body`, a `ReadableStream` of `Uint8Array`
+chunks (`getReader().read()`, `for await`), and `text()`/`json()`/`arrayBuffer()` read it
+to its end (up to 8 MiB). Bytes cross through a `SharedArrayBuffer`, the one buffer v8go
+lets Go write into, and Go wakes the prelude (`__arclamp_body_wake`) when a body has new
+bytes, has ended or failed; every promise lives in JS. An abort, an `AbortSignal.timeout`,
+`reader.cancel()` or a script reload while the body streams closes the connection and
+fails pending reads with `Aborted`. Connecting and waiting for the headers time out after
+30 s; the body has no deadline (it streams for as long as the shader reads it), and TCP
+keepalives notice a peer that has gone. A sandbox holds at most 64 open fetches (in
+flight, or with a body not yet read to its end or cancelled); past that `fetch` rejects.
+Response headers are returned lowercased (string values) and exposed via
+`Response.headers.get(name)`; `Set-Cookie` is dropped (multi-value).
 
 ### 5.4 Capping runaway shaders
 
@@ -485,7 +498,9 @@ to every shader script** — a single `SET_SCRIPT` compilation unit of
 - define shared helpers shaders can call (easing, colour maths, the `{ initial_time,
   lights }` convenience accessors from §7.4);
 - provide the **browser-shaped API**: `fetch(url, opts)` returning a `Response`-like object
-  (`ok`/`status`/`headers.get(name)`, and *Promise*-returning `text()`/`json()`),
+  once the headers arrive (`ok`/`status`/`headers.get(name)`, `body` as a `ReadableStream`
+  of `Uint8Array` chunks, and *Promise*-returning `text()`/`json()`/`arrayBuffer()`),
+  `TextDecoder` (UTF-8, with `stream: true`),
   `AbortController` (`signal` + `abort()`), `setTimeout`/`setInterval`/`clearTimeout`
   (numeric ids, browser task semantics; extra args forwarded to the callback),
   `crypto.randomUUID()` (Go bridge, RFC 4122 v4), `atob`/`btoa` (Go bridge,
@@ -571,7 +586,7 @@ Shaders may do network calls. So we must decide what we expose:
 
 | Capability | Exposed API |
 |---|---|
-| Networking | `fetch(url, opts)` → Promise<Response> with `signal` (Go bridge, 30 s backstop); `AbortController` for cancellation. Non-string bodies auto-`JSON.stringify` + `application/json`; method uppercased; `text/plain;charset=UTF-8` default for string bodies |
+| Networking | `fetch(url, opts)` → Promise<Response> with `signal` (Go bridge; resolves on the headers, 30 s to get them); `res.body` streams (`ReadableStream`, backpressured, no deadline); `AbortController` for cancellation. Non-string bodies auto-`JSON.stringify` + `application/json`; method uppercased; `text/plain;charset=UTF-8` default for string bodies |
 | Timers | `setTimeout` / `setInterval` / `clearTimeout` (Go bridge; FIFO priority heap, per-timer microtask checkpoint, watchdog-covered) |
 | URLs / entropy | WHATWG `URL` + `URLSearchParams` (vendored `prelude-url.js`); `crypto.randomUUID()` (RFC 4122 v4) |
 | Base64 | `atob`/`btoa` (Go bridge, `encoding/base64`; throw on invalid input) |
@@ -1117,8 +1132,9 @@ binary decode path end to end.
   one structured stream tagged with `shader_id`, so headless runs and restarts stay
   debuggable from one place.
 - **`fetch` bridge:** exposes method/url/headers/body/signal, plus `AbortController`
-  cancellation; a 30 s backstop timeout protects against dead connections (abort via the
-  controller for explicit cancellation); TLS verification is always on — there is no
+  cancellation; the response body streams with backpressure (§5.3), connecting and the
+  headers time out after 30 s and TCP keepalives catch a dead connection mid-body (abort via
+  the controller for explicit cancellation); TLS verification is always on — there is no
   `insecure` flag unless explicitly configured. Response headers are lowercased string
   values; `Set-Cookie` is dropped.
 
