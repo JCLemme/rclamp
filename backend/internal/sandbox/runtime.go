@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -1151,21 +1152,18 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				fr.aborted = true
-			} else if errors.Is(err, context.DeadlineExceeded) {
-				fr.errMsg = "fetch timeout"
-			} else {
-				fr.errMsg = err.Error()
-			}
-			if fr.aborted {
-				fr.errMsg = "Aborted"
-			}
+			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
 			r.fetchCh <- fr
 			return
 		}
 		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			// A body that fails partway is a failed fetch, not a short one.
+			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
+			r.fetchCh <- fr
+			return
+		}
 		fr.status = resp.StatusCode
 		fr.body = string(b)
 		hdrs := make(map[string]string, len(resp.Header))
@@ -1181,6 +1179,22 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		r.fetchCh <- fr
 	}(id)
 	return res.GetPromise().Value, nil
+}
+
+// fetchError is what a fetch rejects with when its request or its body fails:
+// "Aborted" once its context is cancelled (abort(), AbortSignal.timeout(), a
+// reload), "fetch timeout" when the FetchTimeout backstop expires, else the
+// error itself.
+func fetchError(ctx context.Context, err error) (msg string, aborted bool) {
+	var ne net.Error
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		return "Aborted", true
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "fetch timeout", false
+	default:
+		return err.Error(), false
+	}
 }
 
 // rejectWithError settles a fresh-created promise with an error immediately,
