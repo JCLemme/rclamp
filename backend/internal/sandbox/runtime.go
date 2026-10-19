@@ -96,6 +96,9 @@ type Runner struct {
 	timers    timerHeap
 	timerIdx  map[int64]int // heap indices for O(log n) clearTimeout removal
 	nextTimer int64
+	// firing is the timer whose callback (or its microtasks) is running. It is
+	// out of the heap meanwhile, so clearTimer finds it here instead.
+	firing *timerEntry
 
 	pending   map[int64]*v8.PromiseResolver // fetch resolvers by fetch id
 	fetchSeq  atomic.Int64
@@ -763,9 +766,7 @@ func (r *Runner) runDueTimers(now time.Time) {
 		}
 		heap.Pop(&r.timers)
 		delete(r.timerIdx, top.id)
-		fn := top.fn
-		top.fn = nil
-		if fn == nil {
+		if top.fn == nil {
 			continue
 		}
 		r.tickRunning.Store(true)
@@ -777,20 +778,25 @@ func (r *Runner) runDueTimers(now time.Time) {
 				argptr[i] = a
 			}
 		}
-		_, err := fn.Call(r.ctx.Global(), argptr...)
+		r.firing = top
+		_, err := top.fn.Call(r.ctx.Global(), argptr...)
 		r.tickRunning.Store(false)
-		// The stored function handle is host-owned and must be released (see
-		// tick()); no other code holds it after the entry leaves the heap.
-		fn.Release()
 		r.ctx.PerformMicrotaskCheckpoint()
+		r.firing = nil
 		if err != nil {
 			r.timerError(err)
 		}
 		if top.period > 0 {
+			// An interval keeps its function for the next fire.
 			top.at = now.Add(top.period)
 			heap.Push(&r.timers, top)
 			r.timerIdx[top.id] = top.index
+			continue
 		}
+		// A one-shot is done. The stored function handle is host-owned and
+		// must be released (see tick()); nothing else holds it now.
+		top.fn.Release()
+		top.fn = nil
 	}
 }
 
@@ -798,6 +804,12 @@ func (r *Runner) runDueTimers(now time.Time) {
 func (r *Runner) clearTimer(id int64) {
 	i, ok := r.timerIdx[id]
 	if !ok {
+		// A timer cleared from its own callback is out of the heap while it
+		// runs: turning it into a one-shot keeps runDueTimers from re-arming
+		// it and has it release the function once the callback returns.
+		if r.firing != nil && r.firing.id == id {
+			r.firing.period = 0
+		}
 		return
 	}
 	e := heap.Remove(&r.timers, i)
@@ -1142,7 +1154,9 @@ func (r *Runner) timerCallback(info *v8.FunctionCallbackInfo, interval bool) (*v
 	}
 	delay := time.Duration(ms) * time.Millisecond
 	id := r.scheduleTimer(delay, fn, interval, extra)
-	val, _ := v8.NewValue(r.iso, id)
+	// A Number, as in a browser: v8go turns a Go int64 into a BigInt, which
+	// clearCallback's IsNumber check (rightly) rejects.
+	val, _ := v8.NewValue(r.iso, float64(id))
 	return val, nil
 }
 func (r *Runner) clearCallback(info *v8.FunctionCallbackInfo) *v8.Value {
