@@ -80,10 +80,10 @@ func TestRoomTickBridgesRestarting(t *testing.T) {
 // recorded).
 func TestMoveShaderReportsPositions(t *testing.T) {
 	m := sceneTestManager(t)
-	if _, err := m.AddShader("js", "s1", 1, "u"); err != nil {
+	if _, err := m.AddShader("js", "s1", 1, "u", Initial{}); err != nil {
 		t.Fatal(err)
 	}
-	id2, err := m.AddShader("js", "s2", 1, "u")
+	id2, err := m.AddShader("js", "s2", 1, "u", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,11 +107,11 @@ func TestAddShaderAppends(t *testing.T) {
 	if m.Len() != 1 {
 		t.Fatalf("initial Len = %d, want 1 (roomtone)", m.Len())
 	}
-	id1, err := m.AddShader("js", "s1", 99, "u") // clamped to len
+	id1, err := m.AddShader("js", "s1", 99, "u", Initial{}) // clamped to len
 	if err != nil {
 		t.Fatal(err)
 	}
-	id2, err := m.AddShader("js", "s2", 1, "u")
+	id2, err := m.AddShader("js", "s2", 1, "u", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestAddShaderAppends(t *testing.T) {
 // mailboxes, and rejects roomtone/unknown ids.
 func TestDeleteShaderRemoves(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("js", "s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u", Initial{})
 	if !m.DeleteShader(id) {
 		t.Fatal("delete existing shader failed")
 	}
@@ -155,9 +155,9 @@ func TestDeleteShaderRemoves(t *testing.T) {
 // only the roomtone node.
 func TestDeleteAllKeepsRoomtone(t *testing.T) {
 	m := sceneTestManager(t)
-	_, _ = m.AddShader("js", "s1", 1, "u")
-	_, _ = m.AddShader("js", "s2", 1, "u")
-	_, _ = m.AddShader("js", "s3", 1, "u")
+	_, _ = m.AddShader("js", "s1", 1, "u", Initial{})
+	_, _ = m.AddShader("js", "s2", 1, "u", Initial{})
+	_, _ = m.AddShader("js", "s3", 1, "u", Initial{})
 	m.DeleteAll()
 	if m.Len() != 1 {
 		t.Fatalf("Len = %d, want 1", m.Len())
@@ -172,7 +172,7 @@ func TestDeleteAllKeepsRoomtone(t *testing.T) {
 // single-level last-known-good rollback, and guards roomtone/unknown ids.
 func TestSetScriptSetsLKG(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("js", "old", 1, "u")
+	id, _ := m.AddShader("js", "old", 1, "u", Initial{})
 	if !m.SetScript(id, "new", "u") {
 		t.Fatal("SetScript returned false")
 	}
@@ -202,7 +202,7 @@ func TestSetScriptSetsLKG(t *testing.T) {
 // TestSetMuted ensures the muted flag toggles and roomtone is rejected.
 func TestSetMuted(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("js", "s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u", Initial{})
 	if !m.SetMuted(id, true) {
 		t.Fatal("mute failed")
 	}
@@ -331,7 +331,7 @@ func TestHandleStateRespPersistsUntouched(t *testing.T) {
 // cleared by an empty list, and refused for the roomtone and unknown shaders.
 func TestSetMask(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("js", "s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u", Initial{})
 	if !m.SetMask(id, []int{33, 1, 33}) {
 		t.Fatal("mask failed")
 	}
@@ -349,6 +349,33 @@ func TestSetMask(t *testing.T) {
 	}
 	if m.SetMask(999, []int{1}) {
 		t.Fatal("mask unknown should fail")
+	}
+}
+
+// TestAddShaderInitial: a shader created masked and muted is just like one
+// created and then masked and muted, on its descriptor and in its bits; the
+// zero Initial is neither.
+func TestAddShaderInitial(t *testing.T) {
+	m := sceneTestManager(t)
+	id, err := m.AddShader("js", "s1", 1, "u", Initial{Mask: []int{33, 1, 33}, Muted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := m.GetShader(id)
+	if !d.Muted || len(d.Mask) != 2 || d.Mask[0] != 1 || d.Mask[1] != 33 {
+		t.Fatalf("muted = %v, mask = %v, want muted, [1 33]", d.Muted, d.Mask)
+	}
+	if b := m.ShaderBits()[0]; !b.Muted || len(b.Mask) != 1 || b.Mask[0] != 0b11 {
+		t.Fatalf("bits = %+v, want muted, mask [3]", b)
+	}
+
+	plain, err := m.AddShader("js", "s2", 1, "u", Initial{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ = m.GetShader(plain)
+	if d.Muted || d.Mask != nil {
+		t.Fatalf("muted = %v, mask = %v, want neither", d.Muted, d.Mask)
 	}
 }
 
@@ -460,7 +487,7 @@ func TestPackState(t *testing.T) {
 func TestScriptPayloadComposition(t *testing.T) {
 	m := sceneTestManager(t)
 	m.prelude = func() string { return "PRELUDE;" }
-	id, _ := m.AddShader("js", "USER_SCRIPT", 1, "u")
+	id, _ := m.AddShader("js", "USER_SCRIPT", 1, "u", Initial{})
 	m.mu.Lock()
 	n := m.nodeAt(id)
 	m.mu.Unlock()
@@ -489,7 +516,7 @@ func TestScriptPayloadComposition(t *testing.T) {
 // TestGetShader returns a descriptor by id and reports absence correctly.
 func TestGetShader(t *testing.T) {
 	m := sceneTestManager(t)
-	id, _ := m.AddShader("js", "s1", 1, "u")
+	id, _ := m.AddShader("js", "s1", 1, "u", Initial{})
 	d, ok := m.GetShader(id)
 	if !ok || d.ID != id {
 		t.Fatalf("GetShader = (%+v,%v)", d, ok)

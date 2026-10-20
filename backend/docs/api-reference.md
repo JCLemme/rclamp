@@ -83,7 +83,7 @@ present; contents key off it (`script` for `"js"`, `template` for `"roomtone"`).
 | `template` | object | roomtone | `{"lights": {<light_id>: {<channel>: <number>}}}`; omitted on shaders |
 | `state` | string | yes | `running` \| `error` \| `restarting` |
 | `muted` | bool | yes | |
-| `mask` | int[] | shaders, when set | light ids this shader may not change: on them its output is its input (`POST /v1/shader/{id}/mask`); sorted; omitted when empty |
+| `mask` | int[] | shaders, when set | light ids this shader may not change: on them its output is its input (`POST /v1/shader/{id}/mask`, or set at create); sorted; omitted when empty |
 | `changing` | int[] | shaders, when any | light ids this shader is trying to change: where its output differed from its input within the last second, **before** its `mask` or mute. Subtract the mask (everything, if muted) for what it actually changes. Sorted; omitted when none |
 | `error` | string | only in `error` state | omitted otherwise |
 | `ports` | array | shaders | `[{proto, host, port, multicast?}]` — sockets currently held by the sandbox; omitted when empty |
@@ -226,7 +226,7 @@ Removes **every** non-room shader. Roomtone survives. No body.
 
 #### POST `/v1/scene/shader`
 
-Create a shader at an insertion position.
+Create a shader at an insertion position, optionally masked or muted from the start.
 
 Request:
 
@@ -234,7 +234,9 @@ Request:
 {
   "type": "js",
   "script": "function update(state) { ... }",
-  "position": "bottom"
+  "position": "bottom",
+  "mask": [64, 65],
+  "muted": false
 }
 ```
 
@@ -243,17 +245,25 @@ Request:
 | `type` | string | yes | `"js"` only (the only creatable type today; anything else → `400 bad_type`) |
 | `script` | string | yes | compiled by the sandbox (`--check`) before acceptance |
 | `position` | `int` \| `"top"` \| `"bottom"` \| `null` | no | default `"bottom"` |
+| `mask` | int[] | no | light ids the shader may not change, as `POST /v1/shader/{id}/mask` takes them; default none (`[]` and `null` are none too) |
+| `muted` | bool | no | start muted, as `POST /v1/shader/{id}/muted`; default `false` |
 
 Position semantics: `"top"` inserts at index 1 (immediately after roomtone); `"bottom"`
 and any unrecognized string append at the end; integers are clamped to `[1, len(scene)]`
 (0 behaves as 1).
+
+`mask` and `muted` are in place before the shader's sandbox starts, so its very first frame
+honors them. Creating it and then masking or muting it leaves a moment, between the
+requests, when it can change lights it shouldn't. The returned descriptor shows both. An
+arclamp from before these fields ignores them, as it does any field it doesn't know, and
+creates the shader unmasked and unmuted: check `mask` and `muted` in the response.
 
 | Status | Body |
 |---|---|
 | `201` | `ShaderDescriptor` of the new node |
 | `400` | `bad_type` — `type` missing or not `"js"` |
 | `400` | `js_compile` — script failed sandbox compile |
-| `400` | `bad_body` — malformed JSON |
+| `400` | `bad_body` — malformed JSON, or `mask` names a light that doesn't exist |
 | `413` | `too_large` — body > 256 KiB |
 | `500` | `internal` |
 
@@ -717,7 +727,8 @@ Actions: `scene.delete`, `scene.create`, `shader.put`, `shader.delete`, `shader.
 `shader.mute`, `shader.unmute`, `shader.mask`, `shader.eval`,
 `roomtone.set` (only when the body names ≥ 1 light),
 `token.mint`, `token.revoke` (one line **per** revoked id, cascaded descendants
-included).
+included). A create with a non-empty `mask` or `muted: true` logs `scene.create`, then
+`shader.mask` and `shader.mute` for them, as if they'd been set just after.
 
 ---
 

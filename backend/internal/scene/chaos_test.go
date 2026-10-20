@@ -131,7 +131,7 @@ func (c *chaos) randomLive() (int64, bool) {
 
 func (c *chaos) newShader(script string, poisonous bool) {
 	c.t.Helper()
-	id, err := c.m.AddShader("js", script, 1+c.rng.IntN(c.m.Len()), "chaos")
+	id, err := c.m.AddShader("js", script, 1+c.rng.IntN(c.m.Len()), "chaos", Initial{})
 	if err != nil {
 		c.t.Fatalf("AddShader: %v", err)
 	}
