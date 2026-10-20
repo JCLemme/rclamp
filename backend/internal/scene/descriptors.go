@@ -55,6 +55,11 @@ type ShaderDescriptor struct {
 func (m *Manager) Snapshot() []ShaderDescriptor {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.snapshotLocked()
+}
+
+// snapshotLocked is Snapshot, for a caller holding m.mu (ApplyBatch).
+func (m *Manager) snapshotLocked() []ShaderDescriptor {
 	out := make([]ShaderDescriptor, 0, len(m.nodes))
 	now := time.Now()
 	for i, n := range m.nodes {
