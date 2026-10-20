@@ -276,8 +276,9 @@ func (m *Manager) shutdown() {
 	m.mu.Unlock()
 }
 
-// pump is the governing tick: roomtone -> mailbox 0 (fresh), bridge muted/error
-// nodes, and fan the final state to every sink (latest-value).
+// pump is the governing tick: roomtone -> mailbox 0 (fresh), bridge nodes that
+// are muted, errored, restarting or not yet rendering, and fan the final state
+// to every sink (latest-value).
 func (m *Manager) pump() {
 	ticker := time.NewTicker(pumpInterval)
 	defer ticker.Stop()
@@ -299,7 +300,7 @@ func (m *Manager) roomTick(now time.Time, lastSeq *uint64) {
 	n := len(m.nodes)
 	for i := 1; i < n; i++ {
 		nd := m.nodes[i]
-		if nd.muted.Load() || nd.getState() == StateError || nd.getState() == StateRestarting {
+		if nd.muted.Load() || !nd.rendered.Load() || nd.getState() == StateError || nd.getState() == StateRestarting {
 			if in := nd.in.Load(); in != nil {
 				if st, _ := in.Get(); st != nil {
 					nd.out.Load().Set(st)
@@ -390,11 +391,35 @@ func (m *Manager) handleStateResp(n *node, payload []byte) {
 		return
 	}
 	n.applyMask(st, in)
-	n.out.Load().Set(st)
+	if n.rendered.Load() {
+		n.out.Load().Set(st)
+	} else {
+		m.handOver(n, st)
+	}
 	if p := m.probe; p != nil {
 		p.Out(n.id, now, st.InitialTime)
 	}
 	n.setState(StateRunning)
+}
+
+// handOver takes a shader's output mailbox back from the pump's bridge, on
+// its first output since its process started (node.rendered). It holds the
+// Manager lock, as roomTick does to bridge, so no bridge lands on top of the
+// shader's output and takes it back out of the room for a frame.
+//
+// That first output is rendered from the initial_state the process was
+// handed when it was spawned (scriptPayload). After a cold start the bridge
+// has passed fresher input through since, so an older output isn't stored:
+// it would put the room back by as long as the start took. The bridged frame
+// stays until the shader's next output, rendered from input pushed since.
+func (m *Manager) handOver(n *node, st *state.State) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := n.out.Load()
+	if cur, _ := out.Get(); cur == nil || cur.InitialTime <= st.InitialTime {
+		out.Set(st)
+	}
+	n.rendered.Store(true)
 }
 
 func (m *Manager) handleError(n *node, msg string) {

@@ -66,6 +66,13 @@ type node struct {
 	// means the running script is already lkg (or nothing is in flight).
 	changedAt time.Time
 	muted     atomic.Bool
+	// rendered is whether the shader's own output has reached its mailbox
+	// since its sandbox process started (worker.spawn clears it). Until it
+	// has, the pump passes the shader's input through, as for a muted one,
+	// so a cold start (over 300 ms on the Pi) never holds up the shaders
+	// above it or freezes the room. A script that never produces output
+	// stays a pass-through, which beats freezing the room on it.
+	rendered atomic.Bool
 	// mask is the lights this shader may not change: on them its output is
 	// replaced by its input, as if it were muted for just those lights. A
 	// set of light ids, swapped whole (never mutated after publication), so

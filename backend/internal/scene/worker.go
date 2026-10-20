@@ -384,6 +384,9 @@ func (w *worker) spawn() {
 	// predecessor would otherwise mark a start-failing sandbox "proven" and
 	// defeat the #35 backoff).
 	w.n.uptime.Store(0)
+	// Likewise its output: the pump passes the node's input through until
+	// this process renders (handOver), however long it takes to start.
+	w.n.rendered.Store(false)
 	if err := cmd.Start(); err != nil {
 		w.mgr.Logger.Error("start sandbox", "shader", w.n.id, "err", err)
 		return

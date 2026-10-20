@@ -102,7 +102,9 @@ func nodeState(m *Manager, id int64) string {
 	return n.getState()
 }
 
-// outBoxRead reports whether the node's output mailbox holds a state.
+// outBoxRead reports whether the node's output mailbox holds the shader's own
+// output since its process started, not just its input, which the pump passes
+// through until then.
 func outBoxRead(m *Manager, id int64) (has bool, seq uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -115,7 +117,7 @@ func outBoxRead(m *Manager, id int64) (has bool, seq uint64) {
 		return false, 0
 	}
 	st, s := out.Get()
-	return st != nil, s
+	return st != nil && n.rendered.Load(), s
 }
 
 // uptimeOf returns the node's STATUS uptime (atomic; set by every heartbeat).
