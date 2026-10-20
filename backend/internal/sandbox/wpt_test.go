@@ -1,21 +1,24 @@
 package sandbox
 
 // Web Platform Tests for the sandbox's web platform layer (web/): the WPT
-// files for Streams, Encoding, DOM events and abort, and DOMException,
-// vendored in testdata/wpt from github.com/web-platform-tests/wpt at
-// a26422aab342 (BSD-3-Clause, testdata/wpt/LICENSE.md), each run in a real
-// sandbox under testharness.js. Every failure must be listed, with why, in
-// testdata/wpt/expectations.json, and nothing listed there may pass, so the
-// list stays exactly the set of known gaps.
+// files for Streams, Encoding, DOM events and abort, DOMException, Fetch, the
+// File API and FormData, vendored in testdata/wpt from
+// github.com/web-platform-tests/wpt at a26422aab342 (BSD-3-Clause,
+// testdata/wpt/LICENSE.md), each run in a real sandbox under testharness.js,
+// its page on a stand-in for wptserve (wptserve_test.go). Every failure must
+// be listed, with why, in testdata/wpt/expectations.json, and nothing listed
+// there may pass, so the list stays exactly the set of known gaps.
 //
 // Each file, its META scripts and testharness.js go in as separate scripts
 // (EVAL frames), as a browser loads them, so each "use strict" applies to its
-// own file.
+// own file. Window-only files (iframes and the like) and the .h2. and .https.
+// variants aren't vendored.
 
 import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -38,6 +41,16 @@ var wptFiles = []string{
 	"dom/abort/*.any.js",
 	"dom/events/*.any.js",
 	"webidl/ecmascript-binding/es-exceptions/*.any.js",
+	"fetch/api/headers/*.any.js",
+	"fetch/api/request/*.any.js",
+	"fetch/api/response/*.any.js",
+	"fetch/api/body/*.any.js",
+	"fetch/api/basic/*.any.js",
+	"fetch/api/abort/*.any.js",
+	"fetch/api/redirect/*.any.js",
+	"FileAPI/blob/*.any.js",
+	"FileAPI/file/*.any.js",
+	"xhr/formdata/*.any.js",
 }
 
 // wptVariant is the location.search a file runs with. Files split into
@@ -46,10 +59,13 @@ var wptVariant = map[string]string{
 	"encoding/single-byte-decoder.any.js": "?TextDecoder", // ?XMLHttpRequest needs XHR
 }
 
+// wptPreamble sets up the page a test expects: its location on the test
+// server, which is also fetch()'s API base URL (the sandbox has none).
 const wptPreamble = `
 globalThis.self = globalThis;
 self.GLOBAL = { isWindow: function () { return false; }, isWorker: function () { return false; }, isShadowRealm: function () { return false; } };
-self.location = { search: %q, href: "http://web-platform.test:8000/%s%s", pathname: "/%s", origin: "http://web-platform.test:8000", protocol: "http:", host: "web-platform.test:8000", hostname: "web-platform.test", port: "8000", hash: "" };
+self.location = { search: %[1]q, href: %[2]q + "/" + %[3]q + %[1]q, pathname: "/" + %[3]q, origin: %[2]q, protocol: "http:", host: %[4]q, hostname: "localhost", port: %[5]q, hash: "", toString: function () { return this.href; } };
+__arclamp_web.apiBaseURL = location.href;
 function update(prev, current_time, initial_time) { return { lights: [] }; }
 `
 
@@ -94,6 +110,7 @@ func TestWPT(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv := startWPTServer(t, root)
 	var files []string
 	for _, g := range wptFiles {
 		m, _ := filepath.Glob(filepath.Join(root, g))
@@ -105,7 +122,7 @@ func TestWPT(t *testing.T) {
 	for _, file := range files {
 		file := file
 		t.Run(file, func(t *testing.T) {
-			results, harnessErr := runWPTFile(t, root, file, string(harness))
+			results, harnessErr := runWPTFile(t, srv, file, string(harness))
 			want := expect[file]
 			seen := map[string]bool{}
 			if harnessErr != "" {
@@ -115,6 +132,7 @@ func TestWPT(t *testing.T) {
 				}
 			}
 			for _, r := range results {
+				r.Name = srv.placeholders(r.Name)
 				total++
 				if r.Status == 0 {
 					passed++
@@ -140,13 +158,22 @@ func TestWPT(t *testing.T) {
 
 // runWPTFile runs one WPT file in a fresh sandbox and returns its subtest
 // results, and the harness's error if it didn't complete cleanly.
-func runWPTFile(t *testing.T, root, file, harness string) ([]wptResult, string) {
-	src, err := os.ReadFile(filepath.Join(root, file))
-	if err != nil {
-		t.Fatal(err)
+func runWPTFile(t *testing.T, srv *wptServer, file, harness string) ([]wptResult, string) {
+	root := srv.root
+	read := func(p string) string {
+		b, err := os.ReadFile(filepath.Join(root, p))
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if strings.Contains(path.Base(p), ".sub.") {
+			return srv.substitute(string(b))
+		}
+		return string(b)
 	}
+	src := read(file)
 	variant := wptVariant[file]
-	shader := readRealPrelude(t) + fmt.Sprintf(wptPreamble, variant, file, variant, file)
+	page := strings.TrimSuffix(file, ".js") + ".html"
+	shader := readRealPrelude(t) + fmt.Sprintf(wptPreamble, variant, srv.origin(), page, strings.TrimPrefix(srv.origin(), "http://"), port(srv.http[0]))
 	// Browsers give a script as long as it takes; a big file registers
 	// thousands of subtests in one go, far past the 100 ms a shader gets.
 	br, inW, outR, done, _, logs, _ := newSandboxWith(t, shader, func(r *Runner) { r.jsDeadline = 30 * time.Second })
@@ -154,20 +181,16 @@ func runWPTFile(t *testing.T, root, file, harness string) ([]wptResult, string) 
 	defer outR.Close()
 
 	scripts := []string{harness, wptReporter}
-	for _, m := range metaScript.FindAllStringSubmatch(string(src), -1) {
+	for _, m := range metaScript.FindAllStringSubmatch(src, -1) {
 		p := m[1]
 		if strings.HasPrefix(p, "/") {
 			p = p[1:]
 		} else {
-			p = filepath.ToSlash(filepath.Join(filepath.Dir(file), p))
+			p = path.Join(path.Dir(file), p)
 		}
-		b, err := os.ReadFile(filepath.Join(root, p))
-		if err != nil {
-			t.Fatalf("META script %s: %v", p, err)
-		}
-		scripts = append(scripts, string(b))
+		scripts = append(scripts, read(p))
 	}
-	scripts = append(scripts, string(src), "done();")
+	scripts = append(scripts, src, "done();")
 
 	var results []wptResult
 	harnessErr := ""
