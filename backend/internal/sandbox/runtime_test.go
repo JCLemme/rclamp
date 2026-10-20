@@ -366,11 +366,21 @@ func TestSandboxExitsOnStdinEOF(t *testing.T) {
 // (timers, fetch) keeps getting "real" beats to observe state changes.
 func newSandbox(t *testing.T, script string) (br *bufio.Reader, inW io.WriteCloser, outR io.ReadCloser, done chan error, blob *state.State, logs *[]string, commit func() *state.State) {
 	t.Helper()
+	return newSandboxWith(t, script, nil)
+}
+
+// newSandboxWith is newSandbox with a prep hook that sees the Runner before
+// Run starts (to set passHook, say).
+func newSandboxWith(t *testing.T, script string, prep func(*Runner)) (br *bufio.Reader, inW io.WriteCloser, outR io.ReadCloser, done chan error, blob *state.State, logs *[]string, commit func() *state.State) {
+	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	r, err := New(inR, outW)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if prep != nil {
+		prep(r)
 	}
 	done = make(chan error, 1)
 	go func() { done <- r.Run() }()

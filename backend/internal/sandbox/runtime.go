@@ -70,6 +70,20 @@ type Runner struct {
 
 	iso *v8.Isolate
 	ctx *v8.Context
+	// global is the context's global object, fetched once: every
+	// ctx.Global() call makes a fresh handle.
+	global *v8.Object
+
+	// v8go keeps every handle it hands Go (a bridge call's this, its args
+	// and its return value; anything Go creates or Gets) alive until it is
+	// Released or the context closes, and the context lives as long as the
+	// process. Handles nothing keeps go on retired, and releaseRetired frees
+	// them at the end of each Run pass: late enough that V8 has already
+	// copied a bridge's return value out of its handle.
+	retired []*v8.Value
+	// passHook, when set (tests only), runs on the V8 thread at the end of
+	// every Run pass, after releaseRetired.
+	passHook func()
 
 	layoutMu sync.RWMutex
 	layout   *state.Layout
@@ -139,8 +153,8 @@ type timerEntry struct {
 	id     int64
 	at     time.Time
 	period time.Duration // 0 = one-shot
-	fn     *v8.Function
-	args   []*v8.Value // extra args forwarded to the callback
+	fn     *v8.Function  // nil once released
+	args   []*v8.Value   // extra args forwarded to the callback
 	index  int
 }
 
@@ -216,12 +230,80 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 	global := v8.NewObjectTemplate(r.iso)
 	r.bindGlobals(global)
 	r.ctx = v8.NewContext(r.iso, global)
+	r.global = r.ctx.Global()
 
 	// One shared `abort` function attached to every AbortController object.
 	// It reads the controller key off `this`, so no per-controller closure or
 	// handle is created (and none leaks when controllers are GC'd).
-	r.abortFn = v8.NewFunctionTemplateWithError(r.iso, r.abortCallback).GetFunction(r.ctx)
+	r.abortFn = r.bridge(r.abortCallback).GetFunction(r.ctx)
 	return r, nil
+}
+
+// bridge makes a Go callback into a JS function template whose per-call
+// handles (this, every argument, the return value, a thrown TypeError) are
+// retired. A callback that keeps an argument past the call can't use it;
+// timerCallback retires by hand instead.
+func (r *Runner) bridge(cb func(*v8.FunctionCallbackInfo) (*v8.Value, error)) *v8.FunctionTemplate {
+	return v8.NewFunctionTemplateWithError(r.iso, func(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
+		v, err := cb(info)
+		r.retireCall(info)
+		r.retire(v)
+		if e, ok := err.(*v8.Exception); ok {
+			r.retire(e.Value)
+		}
+		return v, err
+	})
+}
+
+// plain adapts a callback that can't throw to bridge's signature.
+func plain(cb func(*v8.FunctionCallbackInfo) *v8.Value) func(*v8.FunctionCallbackInfo) (*v8.Value, error) {
+	return func(info *v8.FunctionCallbackInfo) (*v8.Value, error) { return cb(info), nil }
+}
+
+// retire queues handles for release at the end of the Run pass. Each handle
+// must be retired once and never used after the pass: a second Release frees
+// v8go's wrapper twice.
+func (r *Runner) retire(vs ...*v8.Value) {
+	for _, v := range vs {
+		if v != nil {
+			r.retired = append(r.retired, v)
+		}
+	}
+}
+
+// retireCall retires the handles v8go made for one bridge call: this and every
+// argument.
+func (r *Runner) retireCall(info *v8.FunctionCallbackInfo) {
+	r.retire(info.This().Value)
+	r.retire(info.Args()...)
+}
+
+// get reads obj[key] and retires the handle it comes back in; nil when the
+// read throws.
+func (r *Runner) get(obj *v8.Object, key string) *v8.Value {
+	v, err := obj.Get(key)
+	if err != nil {
+		return nil
+	}
+	r.retire(v)
+	return v
+}
+
+// object is v.Object() with the new handle retired.
+func (r *Runner) object(v *v8.Value) *v8.Object {
+	o := v.Object()
+	r.retire(o.Value)
+	return o
+}
+
+// releaseRetired frees every retired handle. V8 thread only, outside any JS
+// call.
+func (r *Runner) releaseRetired() {
+	for i, v := range r.retired {
+		v.Release()
+		r.retired[i] = nil
+	}
+	r.retired = r.retired[:0]
 }
 
 // Run drives the sandbox until stdin closes. Single-V8-thread loop.
@@ -300,6 +382,10 @@ func (r *Runner) Run() error {
 		}
 
 		r.ctx.PerformMicrotaskCheckpoint()
+		r.releaseRetired()
+		if r.passHook != nil {
+			r.passHook()
+		}
 
 		if now.Sub(lastBeat) >= HeartbeatEvery {
 			up := uint32(now.Sub(r.startTime) / time.Second)
@@ -398,23 +484,26 @@ func (r *Runner) applyScript(raw []byte) {
 	// prelude+setup gets terminated instead of wedging the process.
 	r.tickRunning.Store(true)
 	r.tickDeadline.Store(time.Now().Add(SetupDeadline).UnixNano())
-	_, err = us.Run(r.ctx)
+	res, err := us.Run(r.ctx)
 	r.tickRunning.Store(false)
+	r.retire(res)
 	if err != nil {
 		r.failStatus("setup", err)
 		return
 	}
-	upVal, err := r.ctx.Global().Get("update")
+	upVal, err := r.global.Get("update")
 	if err != nil || !upVal.IsFunction() {
+		r.retire(upVal)
 		r.failStatus("setup", fmt.Errorf("update is not a function"))
 		return
 	}
 	fn, err := upVal.AsFunction()
 	if err != nil {
+		r.retire(upVal)
 		r.failStatus("setup", err)
 		return
 	}
-	r.updateFn = fn
+	r.setUpdate(fn)
 	r.failed = false
 	// Optional initial_state (§7.2) seeds a freshly spawned shader with the
 	// current scene so it can run before its first STATE frame arrives.
@@ -465,8 +554,17 @@ func parseScriptPayload(b []byte) (script, initial []byte, ok bool) {
 	return script, b[off : off+il], true
 }
 
+// setUpdate installs the update function, releasing the handle of the one it
+// replaces (a reload or a failed setup would otherwise leak it).
+func (r *Runner) setUpdate(fn *v8.Function) {
+	if r.updateFn != nil {
+		r.updateFn.Release()
+	}
+	r.updateFn = fn
+}
+
 func (r *Runner) failStatus(kind string, err error) {
-	r.updateFn = nil
+	r.setUpdate(nil)
 	r.failed = true
 	r.logErrorf("shader %s error: %v", kind, err)
 	_ = r.writeOut(codec.TypeError, []byte(err.Error()))
@@ -560,7 +658,7 @@ func (r *Runner) tick(now time.Time) {
 
 	r.tickRunning.Store(true)
 	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
-	resVal, err := r.updateFn.Call(r.ctx.Global(), prevVal, curVal, initVal)
+	resVal, err := r.updateFn.Call(r.global, prevVal, curVal, initVal)
 	r.tickRunning.Store(false)
 	if err != nil {
 		r.updateFailure(err)
@@ -779,28 +877,40 @@ func (r *Runner) runDueTimers(now time.Time) {
 			}
 		}
 		r.firing = top
-		_, err := top.fn.Call(r.ctx.Global(), argptr...)
+		res, err := top.fn.Call(r.global, argptr...)
 		r.tickRunning.Store(false)
+		r.retire(res)
 		r.ctx.PerformMicrotaskCheckpoint()
 		r.firing = nil
 		if err != nil {
 			r.timerError(err)
 		}
 		if top.period > 0 {
-			// An interval keeps its function for the next fire.
+			// An interval keeps its function and args for the next fire.
 			top.at = now.Add(top.period)
 			heap.Push(&r.timers, top)
 			r.timerIdx[top.id] = top.index
 			continue
 		}
-		// A one-shot is done. The stored function handle is host-owned and
-		// must be released (see tick()); nothing else holds it now.
-		top.fn.Release()
-		top.fn = nil
+		top.release()
 	}
 }
 
-// clearTimer removes a pending timer and releases its function handle.
+// release frees the handles a timer kept from its setTimeout/setInterval call
+// (the callback and its extra args), once it has fired for the last time or
+// been cleared.
+func (e *timerEntry) release() {
+	if e.fn != nil {
+		e.fn.Release()
+		e.fn = nil
+	}
+	for _, a := range e.args {
+		a.Release()
+	}
+	e.args = nil
+}
+
+// clearTimer removes a pending timer and releases its handles.
 func (r *Runner) clearTimer(id int64) {
 	i, ok := r.timerIdx[id]
 	if !ok {
@@ -815,8 +925,7 @@ func (r *Runner) clearTimer(id int64) {
 	e := heap.Remove(&r.timers, i)
 	delete(r.timerIdx, id)
 	if t, ok := e.(*timerEntry); ok {
-		t.fn.Release()
-		t.fn = nil
+		t.release()
 	}
 }
 
@@ -843,12 +952,17 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 	if res == nil {
 		return
 	}
+	// The resolver and the response are settled here and needed no longer;
+	// held, they'd pin every response body until the process exits. The
+	// promise's own handle was retired when fetch() returned it.
+	r.retire(res.Value)
 	if fr.errMsg != "" {
 		msg := fr.errMsg
 		if fr.aborted {
 			msg = "Aborted"
 		}
 		errVal, _ := v8.NewValue(r.iso, msg)
+		r.retire(errVal)
 		res.Reject(errVal)
 		r.ctx.PerformMicrotaskCheckpoint()
 		return
@@ -861,6 +975,7 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 	})
 	obj, err := v8.JSONParse(r.ctx, string(body))
 	if err == nil {
+		r.retire(obj)
 		res.Resolve(obj)
 	}
 	r.ctx.PerformMicrotaskCheckpoint()
@@ -885,14 +1000,14 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 	var signalKey int64
 	var timeoutMS int64
 	if len(args) > 1 && args[1].IsObject() {
-		o := args[1].Object()
-		if mv, err := o.Get("method"); err == nil && !mv.IsUndefined() {
+		o := r.object(args[1])
+		if mv := r.get(o, "method"); mv != nil && !mv.IsUndefined() {
 			method = strings.ToUpper(mv.String())
 		}
-		if bv, err := o.Get("body"); err == nil && !bv.IsUndefined() {
+		if bv := r.get(o, "body"); bv != nil && !bv.IsUndefined() {
 			body = bv.String()
 		}
-		if hv, err := o.Get("headers"); err == nil && !hv.IsUndefined() {
+		if hv := r.get(o, "headers"); hv != nil && !hv.IsUndefined() {
 			if hv.IsObject() {
 				// Direct __arclamp_fetch callers may pass a headers object.
 				if j, err := v8.JSONStringify(ctx, hv); err == nil {
@@ -903,13 +1018,13 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 				_ = json.Unmarshal([]byte(hv.String()), &headerMap)
 			}
 		}
-		if sv, err := o.Get("signal"); err == nil && sv.IsObject() {
+		if sv := r.get(o, "signal"); sv != nil && sv.IsObject() {
 			// The prelude's AbortController.signal carries a numeric key; an
 			// AbortSignal.timeout() signal carries a numeric deadline instead.
-			so := sv.Object()
-			if kv, err := so.Get("__arclamp_key"); err == nil && kv.IsNumber() {
+			so := r.object(sv)
+			if kv := r.get(so, "__arclamp_key"); kv != nil && kv.IsNumber() {
 				signalKey = kv.Integer()
-			} else if dv, err := so.Get("__arclamp_timeout"); err == nil && dv.IsNumber() {
+			} else if dv := r.get(so, "__arclamp_timeout"); dv != nil && dv.IsNumber() {
 				timeoutMS = dv.Integer()
 			}
 		}
@@ -996,6 +1111,7 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 func (r *Runner) rejectWithError(ctx *v8.Context, msg string) *v8.Value {
 	res, _ := v8.NewPromiseResolver(ctx)
 	errVal, _ := v8.NewValue(ctx.Isolate(), msg)
+	r.retire(res.Value, errVal)
 	res.Reject(errVal)
 	r.ctx.PerformMicrotaskCheckpoint()
 	return res.GetPromise().Value
@@ -1011,7 +1127,7 @@ func (r *Runner) abortControllerCallback(info *v8.FunctionCallbackInfo) (*v8.Val
 		return nil, nil
 	}
 	if r.abortFn != nil {
-		_ = obj.Object().Set("abort", r.abortFn)
+		_ = r.object(obj).Set("abort", r.abortFn)
 	}
 	return obj, nil
 }
@@ -1021,8 +1137,8 @@ func (r *Runner) abortControllerCallback(info *v8.FunctionCallbackInfo) (*v8.Val
 // in-flight fetch attached to the controller and drops the registration so a
 // later fetch with the same signal is rejected by the prelude's aborted flag.
 func (r *Runner) abortCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
-	keyVal, err := info.This().Get("key")
-	if err != nil || !keyVal.IsNumber() {
+	keyVal := r.get(info.This(), "key")
+	if keyVal == nil || !keyVal.IsNumber() {
 		return nil, nil
 	}
 	if m, ok := r.ctrlAbort[keyVal.Integer()]; ok {
@@ -1039,20 +1155,22 @@ func (r *Runner) abortCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 func (r *Runner) bindGlobals(global *v8.ObjectTemplate) {
 	iso := r.iso
 
-	global.Set("__arclamp_fetch", v8.NewFunctionTemplateWithError(iso, r.fetchCallback), v8.ReadOnly)
-	global.Set("__arclamp_log", v8.NewFunctionTemplate(iso, r.logCallback), v8.ReadOnly)
-	global.Set("__arclamp_random_uuid", v8.NewFunctionTemplate(iso, r.randomUUIDCallback), v8.ReadOnly)
-	global.Set("__arclamp_atob", v8.NewFunctionTemplate(iso, r.atobCallback), v8.ReadOnly)
-	global.Set("__arclamp_btoa", v8.NewFunctionTemplateWithError(iso, r.btoaCallback), v8.ReadOnly)
-	global.Set("__arclamp_udp_bind", v8.NewFunctionTemplateWithError(iso, r.udpBindCallback), v8.ReadOnly)
-	global.Set("__arclamp_udp_recv", v8.NewFunctionTemplateWithError(iso, r.udpRecvCallback), v8.ReadOnly)
-	global.Set("__arclamp_udp_send", v8.NewFunctionTemplateWithError(iso, r.udpSendCallback), v8.ReadOnly)
-	global.Set("__arclamp_udp_close", v8.NewFunctionTemplate(iso, r.udpCloseCallback), v8.ReadOnly)
-	global.Set("__arclamp_udp_stats", v8.NewFunctionTemplateWithError(iso, r.udpStatsCallback), v8.ReadOnly)
-	global.Set("__arclamp_abort_controller", v8.NewFunctionTemplateWithError(iso, r.abortControllerCallback), v8.ReadOnly)
+	global.Set("__arclamp_fetch", r.bridge(r.fetchCallback), v8.ReadOnly)
+	global.Set("__arclamp_log", r.bridge(plain(r.logCallback)), v8.ReadOnly)
+	global.Set("__arclamp_random_uuid", r.bridge(plain(r.randomUUIDCallback)), v8.ReadOnly)
+	global.Set("__arclamp_atob", r.bridge(plain(r.atobCallback)), v8.ReadOnly)
+	global.Set("__arclamp_btoa", r.bridge(r.btoaCallback), v8.ReadOnly)
+	global.Set("__arclamp_udp_bind", r.bridge(r.udpBindCallback), v8.ReadOnly)
+	global.Set("__arclamp_udp_recv", r.bridge(r.udpRecvCallback), v8.ReadOnly)
+	global.Set("__arclamp_udp_send", r.bridge(r.udpSendCallback), v8.ReadOnly)
+	global.Set("__arclamp_udp_close", r.bridge(plain(r.udpCloseCallback)), v8.ReadOnly)
+	global.Set("__arclamp_udp_stats", r.bridge(r.udpStatsCallback), v8.ReadOnly)
+	global.Set("__arclamp_abort_controller", r.bridge(r.abortControllerCallback), v8.ReadOnly)
+	// Not bridge(): a timer keeps its callback and extra args, so
+	// timerCallback retires the rest by hand.
 	global.Set("setTimeout", v8.NewFunctionTemplateWithError(iso, r.setTimeoutCallback), v8.ReadOnly)
 	global.Set("setInterval", v8.NewFunctionTemplateWithError(iso, r.setIntervalCallback), v8.ReadOnly)
-	clearTpl := v8.NewFunctionTemplate(iso, r.clearCallback)
+	clearTpl := r.bridge(plain(r.clearCallback))
 	global.Set("clearTimeout", clearTpl, v8.ReadOnly)
 	global.Set("clearInterval", clearTpl, v8.ReadOnly)
 }
@@ -1131,12 +1249,16 @@ func (r *Runner) setIntervalCallback(info *v8.FunctionCallbackInfo) (*v8.Value, 
 func (r *Runner) timerCallback(info *v8.FunctionCallbackInfo, interval bool) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) < 2 || !args[0].IsFunction() {
-		return nil, v8.NewTypeError(r.iso, "callback must be a function")
+		r.retireCall(info)
+		e := v8.NewTypeError(r.iso, "callback must be a function")
+		r.retire(e.Value)
+		return nil, e
 	}
+	// The timer keeps the callback and the extra args (released by
+	// timerEntry.release); this and the delay are only needed for this call.
+	r.retire(info.This().Value, args[1])
 	fn, _ := args[0].AsFunction()
-	// Extra args are forwarded to the callback, browser-style. The handles
-	// alias the callback-info args (never released); the entry holds them and
-	// they are collected with the isolate at context close, so no leak.
+	// Extra args are forwarded to the callback, browser-style.
 	var extra []*v8.Value
 	if len(args) > 2 {
 		extra = make([]*v8.Value, 0, len(args)-2)
@@ -1157,6 +1279,7 @@ func (r *Runner) timerCallback(info *v8.FunctionCallbackInfo, interval bool) (*v
 	// A Number, as in a browser: v8go turns a Go int64 into a BigInt, which
 	// clearCallback's IsNumber check (rightly) rejects.
 	val, _ := v8.NewValue(r.iso, float64(id))
+	r.retire(val)
 	return val, nil
 }
 func (r *Runner) clearCallback(info *v8.FunctionCallbackInfo) *v8.Value {
