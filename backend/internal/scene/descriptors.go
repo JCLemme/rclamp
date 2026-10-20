@@ -3,6 +3,8 @@ package scene
 import (
 	"encoding/json"
 	"time"
+
+	"arclamp/internal/sink"
 )
 
 // ChangeWindow is how recently a shader must have changed a light for it to
@@ -34,6 +36,7 @@ type ShaderDescriptor struct {
 	Type       string          `json:"type"`
 	Position   int             `json:"position"`
 	Script     string          `json:"script,omitempty"`
+	ScriptHash string          `json:"script_hash,omitempty"`
 	Template   json.RawMessage `json:"template,omitempty"`
 	State      string          `json:"state"`
 	Muted      bool            `json:"muted"`
@@ -67,6 +70,7 @@ func (m *Manager) Snapshot() []ShaderDescriptor {
 			CreatedAt: n.createdAt,
 		}
 		if !n.isRoom {
+			d.ScriptHash = n.scriptHash
 			d.Mask = n.maskIDs()
 			d.Changing = n.changing(now, ChangeWindow)
 		}
@@ -99,6 +103,60 @@ func (m *Manager) GetShader(id int64) (ShaderDescriptor, bool) {
 		}
 	}
 	return ShaderDescriptor{}, false
+}
+
+// ShaderBits returns every shader in scene order (the roomtone isn't one),
+// with what its latest render touched, its mask and its mute: the scene
+// websocket's touched section (?include=touched).
+func (m *Manager) ShaderBits() []sink.ShaderBits {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]sink.ShaderBits, 0, len(m.nodes))
+	for _, n := range m.nodes {
+		if n.isRoom {
+			continue
+		}
+		b := sink.ShaderBits{ID: n.id, Muted: n.muted.Load()}
+		if t := n.touched.Load(); t != nil {
+			b.Touched = *t
+		}
+		if k := n.maskBits.Load(); k != nil {
+			b.Mask = *k
+		}
+		out = append(out, b)
+	}
+	return out
+}
+
+// Logs returns a shader's kept log lines past seq `after` (0 for all of
+// them), oldest first; ok is false for no such shader, or the roomtone.
+func (m *Manager) Logs(id int64, after uint64) ([]LogLine, bool) {
+	n := m.shaderNode(id)
+	if n == nil {
+		return nil, false
+	}
+	return n.logs.since(after), true
+}
+
+// FollowLogs is Logs, and a channel of each line logged after them. The
+// channel closes when the shader's removed, or if the follower falls too
+// far behind (it can follow again from its last seq); stop ends it early.
+func (m *Manager) FollowLogs(id int64, after uint64) (lines []LogLine, next <-chan LogLine, stop func(), ok bool) {
+	n := m.shaderNode(id)
+	if n == nil {
+		return nil, nil, nil, false
+	}
+	lines, next, stop = n.logs.follow(after)
+	return lines, next, stop, true
+}
+
+func (m *Manager) shaderNode(id int64) *node {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if n := m.nodeAt(id); n != nil && !n.isRoom {
+		return n
+	}
+	return nil
 }
 
 // Health is per-node runtime status for GET /v1/scene/health (§10.1).

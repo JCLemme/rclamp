@@ -34,6 +34,11 @@ type Manager struct {
 
 	rt *room.RoomTone
 
+	// lightIndex is each light's index in config order, for masks as
+	// bitfields (node.maskBits); fieldBytes is how long those bitfields are.
+	lightIndex map[int]int
+	fieldBytes int
+
 	// Respawn pacing (clean-todo #35): BackoffBase/BackoffMax shape the
 	// exponential delay between failed sandbox starts, and MaxStartFails caps
 	// the retry budget before a node goes terminal (StateError) instead of
@@ -94,6 +99,11 @@ func New(cfg *state.Config, configRaw []byte, sandboxBin string, prel func() str
 		BackoffMax:   5 * time.Second,
 		MaxStartFails: 8,
 	}
+	m.lightIndex = make(map[int]int, len(m.layout.IDOrder))
+	for i, id := range m.layout.IDOrder {
+		m.lightIndex[id] = i
+	}
+	m.fieldBytes = (len(m.layout.IDOrder) + 7) / 8
 	roomNode := newRoom()
 	m.nodes = []*node{roomNode}
 	m.boxes = []*Mailbox{{}}
@@ -391,11 +401,14 @@ func (m *Manager) handleError(n *node, msg string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.Logger.Warn("shader error", "shader", n.id, "msg", msg)
+	n.logs.add("error", msg, time.Now())
 	n.setErr(msg)
 	n.setState(StateError)
+	// Bridged from here on (roomTick): it's changing nothing.
+	n.touched.Store(nil)
 	if n.lkg != "" && n.script != n.lkg {
 		m.Logger.Warn("rollback shader", "shader", n.id)
-		n.script = n.lkg
+		n.setScript(n.lkg)
 		n.changedAt = time.Time{} // LKG is running again; nothing is in flight
 		if n.w != nil {
 			n.w.sendCmd(cmdSetScript)
@@ -410,6 +423,8 @@ func (m *Manager) onSandboxExit(n *node) {
 	// The process is gone; its sockets died with it. Clear the cached report
 	// so the descriptor doesn't advertise ports nothing is listening on.
 	n.ports.Store(nil)
+	// Bridged until it's back, changing nothing.
+	n.touched.Store(nil)
 	if n.w != nil {
 		n.w.sendCmd(cmdRestart)
 	}
@@ -453,7 +468,7 @@ func (m *Manager) AddShader(typ, script string, position int, user string) (int6
 	sid := m.nextID
 	m.nextID++
 	n := newNode(sid, typ, user)
-	n.script = script
+	n.setScript(script)
 	if position < 1 {
 		position = 1
 	}
@@ -488,6 +503,7 @@ func (m *Manager) DeleteShader(id int64) bool {
 	if n.w != nil {
 		n.w.sendCmd(cmdStop)
 	}
+	n.logs.close()
 	m.nodes = removeNodeAt(m.nodes, idx)
 	m.boxes = append(m.boxes[:idx], m.boxes[idx+1:]...)
 	m.rebuildMailboxesLocked()
@@ -502,9 +518,12 @@ func (m *Manager) DeleteAll() {
 	for _, n := range m.nodes {
 		if n.isRoom {
 			keep = append(keep, n)
-		} else if n.w != nil {
+			continue
+		}
+		if n.w != nil {
 			n.w.sendCmd(cmdStop)
 		}
+		n.logs.close()
 	}
 	m.nodes = keep
 	m.boxes = []*Mailbox{{}}
@@ -558,7 +577,7 @@ func (m *Manager) SetScript(id int64, script string, user string) bool {
 	if n.script != "" {
 		n.lkg = n.script
 	}
-	n.script = script
+	n.setScript(script)
 	n.changedAt = time.Now()
 	n.setModified(user)
 	if n.w != nil {
@@ -592,13 +611,19 @@ func (m *Manager) SetMask(id int64, lights []int) bool {
 	}
 	if len(lights) == 0 {
 		n.mask.Store(nil)
+		n.maskBits.Store(nil)
 		return true
 	}
 	set := make(map[int]struct{}, len(lights))
+	bits := make([]byte, m.fieldBytes)
 	for _, l := range lights {
 		set[l] = struct{}{}
+		if i, ok := m.lightIndex[l]; ok {
+			bits[i/8] |= 1 << (i % 8)
+		}
 	}
 	n.mask.Store(&set)
+	n.maskBits.Store(&bits)
 	return true
 }
 

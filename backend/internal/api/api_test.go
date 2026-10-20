@@ -74,6 +74,7 @@ func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 	t.Cleanup(cancel)
 
 	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
+	mgr.RegisterSink(ws) // as main does, so /v1/scene/ws streams frames
 	verifier := auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken})
 	store := newTestStore(t)
 	srv := New(mgr, &cfg, verifier, store, ws, logger, shimSandbox(t), func() string { return "" }, io.Discard, nil)

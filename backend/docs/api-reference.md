@@ -31,8 +31,9 @@ enforced is `mint`, required for all token-management endpoints (`GET|POST /v1/t
 `DELETE /v1/tokens/{id}`); a caller without it gets `403 forbidden` ("requires mint
 permission").
 
-The WebSocket endpoint accepts the token either via the `Authorization` header or the
-`?access_token=` query parameter (query param wins; it is stripped before upgrade).
+The WebSocket endpoint and the event streams (§6) accept the token either via the
+`Authorization` header or the `?access_token=` query parameter (query param wins; it is
+stripped before upgrade) — a browser's `WebSocket` and `EventSource` can't set headers.
 
 ---
 
@@ -61,7 +62,7 @@ Configured via `auth.json` → `cors_allowed_origins` (default/absent = permissi
 { "error": "human-readable message", "code": "machine_code" }
 ```
 
-`code` values: see §6.
+`code` values: see §7.
 
 ### 3.2 ShaderDescriptor — one scene node
 
@@ -78,6 +79,7 @@ present; contents key off it (`script` for `"js"`, `template` for `"roomtone"`).
 | `type` | string | yes | `"roomtone"` (id 0) \| `"js"` (user shaders) |
 | `position` | int | yes | 0-based scene index; 0 = roomtone |
 | `script` | string | shaders | omitted on roomtone |
+| `script_hash` | string | shaders | sha256 of `script`, hex: tells a client the script changed without sending it (scene events leave `script` out) |
 | `template` | object | roomtone | `{"lights": {<light_id>: {<channel>: <number>}}}`; omitted on shaders |
 | `state` | string | yes | `running` \| `error` \| `restarting` |
 | `muted` | bool | yes | |
@@ -175,6 +177,15 @@ Secrets are never exposed: `sha256` and integrity fields are stripped server-sid
 
 Array order is unspecified (map iteration).
 
+### 3.6 LogLine — one thing a shader logged
+
+| Field | Type | Notes |
+|---|---|---|
+| `seq` | uint64 | counts up from 1 for the life of the shader |
+| `ts` | string | RFC 3339 UTC, to the millisecond |
+| `level` | string | `log` \| `warn` \| `error` — `console.log`, `.warn`, `.error`; an error the shader threw is `error` too |
+| `text` | string | as logged (the prelude's `[warn] ` / `[error] ` tag taken off) |
+
 ---
 
 ## 4. Endpoints
@@ -188,6 +199,22 @@ Returns every node as `ShaderDescriptor[]` in scene order (roomtone first).
 | Status | Body |
 |---|---|
 | `200` | `[ShaderDescriptor]` (§3.2) |
+
+#### GET `/v1/scene/events`
+
+Event stream (§6) of the scene: a `snapshot` to start, then a `shader` event for each
+shader that's added or changes (`state`, `muted`, `mask`, `changing`, `position`, its
+script, …) and a `removed` event for each one deleted.
+
+| Event | `data` |
+|---|---|
+| `snapshot` | `[ShaderDescriptor]`, in scene order, **without** `script` (`script_hash` says which) |
+| `shader` | one `ShaderDescriptor`, without `script`; the roomtone's too, when its template changes |
+| `removed` | `{ "id": <shader id> }` |
+
+The scene is compared every 100 ms while anyone's subscribed, so `changing` moves on
+about ten times a second at most. A move shifts several shaders' `position`s: one `shader`
+event each.
 
 #### DELETE `/v1/scene`
 
@@ -240,9 +267,16 @@ Runtime status plus radio telemetry; the introspection endpoint.
 
 `dry_run: true` (simulation mode) → `radios` is always `[]`.
 
+#### GET `/v1/scene/health/events`
+
+Event stream (§6) of the health: a `health` event with `GET /v1/scene/health`'s body to
+start, and again each time it's different (compared once a second; with radios, their
+counters make that most seconds).
+
 #### GET `/v1/scene/ws`
 
-WebSocket upgrade — live scene state stream. See §5.
+WebSocket upgrade — live scene state stream, optionally with what each shader touched in
+each frame (`?include=`). See §5.
 
 ### 4.2 Shaders
 
@@ -398,6 +432,22 @@ Result strings are capped at 64 KiB; longer results are cut and `truncated` is `
 
 Audited as `shader.eval` (the `code` field carries the statement).
 
+#### GET `/v1/shader/{id}/logs`
+
+The shader's latest log lines, oldest first: what it logged with `console.log`, `.warn`
+and `.error`, and errors it threw. The last 500 are kept, for the life of the shader.
+
+| Query param | Effect |
+|---|---|
+| *(absent)* | JSON: `[LogLine]` (§3.6) |
+| `follow=1` | event stream (§6): a `log` event for each kept line, then each new line as it's logged (`data` a `LogLine`, `id` its `seq`, so `Last-Event-ID` picks up after it); a `removed` event (`{ "id": <shader id> }`) when the shader's deleted, and the stream ends |
+
+| Status | Body |
+|---|---|
+| `200` | `[LogLine]`, or the event stream |
+| `404` | `not_found` |
+| `409` | `roomtone` — id 0 has no sandbox, so no logs |
+
 ### 4.3 Lights
 
 #### GET `/v1/lights`
@@ -516,6 +566,7 @@ discarded.
 |---|---|
 | `full=json` | text frames, JSON object graph (below) |
 | *(absent)* | binary frames, packed state (below) |
+| `include=` | what each message carries: `frames` (each light's final state), `touched` (what each shader did in that frame, §5.3), or both, comma-separated. **Absent = `frames`**, exactly the stream as it was before `include` existed. Anything else → `400 bad_include`, before the upgrade |
 
 Auth: `Authorization: Bearer …` header or `?access_token=…` (§1). Origin policy = CORS
 policy (§2).
@@ -552,9 +603,62 @@ u8      chan_mask — bit b set = channel ordinal b present (complete state ⇒ 
 f32 LE ×N  channel values, one per set bit, lowest ordinal first (channel order per GET /v1/lights)
 ```
 
+### 5.3 Touched section (`include=touched`)
+
+What each shader did to the lights, as of the frame it's sent with: appended to the
+frame's message, so the two never drift apart. With `include=touched` alone, the message
+is the frame's 12-byte header (its `initial_time`; `light_count` 0) and then the section.
+
+```
+u16 LE  shader_count
+u16 LE  field_bytes — ceil(lights / 8)
+-- per shader, in scene order (position 1 first; the roomtone isn't one) --
+u32 LE  shader id
+u8      flags — bit 0 = muted; the rest reserved (0)
+u8 ×field_bytes  touched — the lights its latest render changed (output ≠ input), before its mask and mute
+u8 ×field_bytes  mask — the lights it may not change
+```
+
+Bitfields are over the lights in config order (`GET /v1/lights`, as in the frame): bit
+`i % 8` of byte `i / 8` is the `i`-th light. A muted shader keeps running, so its touched
+bits say what it would do; one in `error` or `restarting` touches nothing. What it actually
+changed is `touched & ~mask`, or nothing if muted.
+
+With `full=json`, the section is a `"touched"` array beside `"lights"` (or instead of it,
+without `frames`), lights by id:
+
+```json
+{ "initial_time": 1724842800000, "touched": [ { "id": 3, "muted": false, "touched": [1, 2], "mask": [64] } ] }
+```
+
 ---
 
-## 6. Errors — status / code table
+## 6. Event streams — Server-Sent Events
+
+`GET /v1/scene/events`, `GET /v1/scene/health/events` and `GET /v1/shader/{id}/logs?follow=1`
+are [Server-Sent Events](https://html.spec.whatwg.org/multipage/server-sent-events.html)
+streams: `Content-Type: text/event-stream`, one-way, plain HTTP (`curl -N` reads them; a
+browser's `EventSource` too). Each starts with what it watches as it is now, then sends
+each change:
+
+```
+id: 42
+event: shader
+data: {"id":3,"type":"js","position":1,...}
+
+```
+
+- `data` is one line of JSON; `event` names the kind (per endpoint, §4).
+- `id` counts up. A client that reconnects with `Last-Event-ID` (an `EventSource` does it
+  for you; or `?last_event_id=`) carries on just after it, if it's still kept: for the
+  scene, the last 4096 events, for logs the last 500 lines. Further back, or unknown, it
+  starts again from the snapshot.
+- `: ping` comments keep an idle stream alive (every 15 s).
+- A client that falls far behind is disconnected, and resumes the same way.
+
+---
+
+## 7. Errors — status / code table
 
 All error bodies are `{ "error": string, "code": string }` (§3.1).
 
@@ -565,10 +669,11 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `400` | `bad_template` | roomtone PUT names an unknown light id or channel |
 | `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
 | `400` | `bad_id` | empty token id path segment |
+| `400` | `bad_include` | `/v1/scene/ws?include=` names something other than `frames` and `touched`, or nothing |
 | `401` | `unauthorized` | missing / unrecognized token |
 | `403` | `forbidden` | action requires `mint` permission |
 | `404` | `not_found` | unknown shader / token / non-numeric shader id |
-| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval) |
+| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval/logs) |
 | `409` | `no_sandbox` | `POST /eval` on a shader with no live sandbox |
 | `413` | `too_large` | request body > 256 KiB |
 | `500` | `internal` | unexpected server failure |
@@ -587,7 +692,7 @@ Limits & resilience notes:
 
 ---
 
-## 7. Audit log
+## 8. Audit log
 
 Every mutating request appends one JSON line per action to the audit destination
 (`-audit` flag; default `audit.log`, empty = stdout).
@@ -616,7 +721,7 @@ included).
 
 ---
 
-## 8. Examples
+## 9. Examples
 
 ```bash
 # List scene
@@ -642,4 +747,13 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 # Live JSON state stream
 wscat -c "ws://localhost:8080/v1/scene/ws?full=json&access_token=$TOKEN"
+
+# ... with what each shader touched, beside each frame
+wscat -c "ws://localhost:8080/v1/scene/ws?full=json&include=frames,touched&access_token=$TOKEN"
+
+# Follow the scene's changes
+curl -N -H "Authorization: Bearer $TOKEN" http://localhost:8080/v1/scene/events
+
+# Follow shader 2's console
+curl -N -H "Authorization: Bearer $TOKEN" "http://localhost:8080/v1/shader/2/logs?follow=1"
 ```

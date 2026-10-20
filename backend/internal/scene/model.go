@@ -1,6 +1,8 @@
 package scene
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -54,7 +56,10 @@ type node struct {
 	typ    string // TypeRoomtone | TypeJS; immutable after construction
 	isRoom bool
 	script string
-	lkg    string // last-known-good script (one-level rollback budget)
+	// scriptHash is the sha256 of script, in hex (ShaderDescriptor.ScriptHash);
+	// set with it, by setScript, under the Manager lock.
+	scriptHash string
+	lkg        string // last-known-good script (one-level rollback budget)
 	// changedAt is when the current script last replaced lkg (SetScript) or
 	// was demoted by a rollback. A script that has run cleanly for
 	// Manager.LKGClean since then is promoted to lkg (lkgCleanLoop); zero
@@ -72,6 +77,17 @@ type node struct {
 	// Snapshot, so it has its own lock.
 	lastChangedMu sync.Mutex
 	lastChanged   map[int]time.Time
+	// touched is which lights the shader's latest render changed, before its
+	// mask or mute, as a bitfield over the lights in config order (bit i of
+	// byte i/8 is the i-th light): the scene websocket's touched section.
+	// Swapped whole on each render (never mutated after publication); nil
+	// before the first, and again once the shader stops rendering (an error,
+	// or its process gone).
+	touched atomic.Pointer[[]byte]
+	// maskBits is mask as the same kind of bitfield, stored alongside it.
+	maskBits atomic.Pointer[[]byte]
+	// logs keeps what the shader logged lately (GET /v1/shader/{id}/logs).
+	logs   logRing
 	state  atomic.Value // StateRunning|StateError|StateRestarting
 	errStr string
 	uptime atomic.Uint64 // last STATUS uptime_s (§5.2)
@@ -148,19 +164,31 @@ func (n *node) applyMask(st *state.State, in map[int]map[string]float32) {
 }
 
 // noteChanges records, for each light whose output differs from its input,
-// that the shader changed it at `now`.
+// that the shader changed it at `now`, and keeps which ones this render
+// changed as its touched bitfield. st is Merge's output, every light in
+// config order, so a light's index in it is its index in the config.
 func (n *node) noteChanges(st *state.State, in map[int]map[string]float32, now time.Time) {
+	touched := make([]byte, (len(st.Lights)+7)/8)
 	n.lastChangedMu.Lock()
-	defer n.lastChangedMu.Unlock()
-	for _, ls := range st.Lights {
+	for i, ls := range st.Lights {
 		if sameChannels(ls.Channels, in[ls.ID]) {
 			continue
 		}
+		touched[i/8] |= 1 << (i % 8)
 		if n.lastChanged == nil {
 			n.lastChanged = make(map[int]time.Time)
 		}
 		n.lastChanged[ls.ID] = now
 	}
+	n.lastChangedMu.Unlock()
+	n.touched.Store(&touched)
+}
+
+// setScript sets the script and its hash; callers hold the Manager lock.
+func (n *node) setScript(script string) {
+	n.script = script
+	sum := sha256.Sum256([]byte(script))
+	n.scriptHash = hex.EncodeToString(sum[:])
 }
 
 // sameChannels reports whether out has the values of in, a channel missing
