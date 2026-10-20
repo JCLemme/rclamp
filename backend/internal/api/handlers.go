@@ -237,8 +237,8 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// checkMask makes sure every id in a mask (setMask's, or createShader's) is
-// a light.
+// checkMask makes sure every id in a mask (setMask's, createShader's, or a
+// batch op's) is a light.
 func (s *Server) checkMask(mask []int) error {
 	lights := s.mgr.Layout().Lights
 	for _, id := range mask {
@@ -436,20 +436,43 @@ func parseTarget(raw json.RawMessage) (scene.Target, error) {
 	return scene.Target{}, errors.New("must be a shader id, or the ref of a create before it in the batch")
 }
 
+// Request body caps (§10.1). A body is capped at maxBody, so a script sent
+// on its own is too. A batch (POST /v1/scene/batch) carries many scripts,
+// so it has its own cap, maxBatchBody, and holds each script in it to
+// maxScript, as one sent on its own is held (nearly: maxBody counts the
+// JSON around it too). maxBatchOps caps how many ops a batch has, since
+// they're all checked and made under the scene lock, between pump ticks.
+const (
+	maxBody      = 256 << 10
+	maxScript    = 256 << 10
+	maxBatchBody = 4 << 20
+	maxBatchOps  = 1000
+)
+
 // errBodyTooLarge rejects a request body past the §10.1 256 KiB cap without
-// silently truncating it into a partial decode.
-var errBodyTooLarge = errors.New("body exceeds 256 KiB limit")
+// silently truncating it into a partial decode; errBatchTooLarge a batch
+// past its 4 MiB cap.
+var (
+	errBodyTooLarge  = errors.New("body exceeds 256 KiB limit")
+	errBatchTooLarge = errors.New("body exceeds 4 MiB limit")
+)
 
 // jsonLimit decodes a body bounded to 256 KiB (§10.1). A body larger than the
 // cap is rejected outright rather than truncated into a bogus (likely
 // uncompilable) script.
 func jsonLimit(r *http.Request, v any) error {
-	b, err := io.ReadAll(io.LimitReader(r.Body, (256<<10)+1))
+	return readJSON(r, v, maxBody, errBodyTooLarge)
+}
+
+// readJSON decodes a body bounded to limit bytes, refusing a longer one
+// with tooLarge.
+func readJSON(r *http.Request, v any, limit int, tooLarge error) error {
+	b, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
 		return fmt.Errorf("read body: %w", err)
 	}
-	if len(b) > 256<<10 {
-		return errBodyTooLarge
+	if len(b) > limit {
+		return tooLarge
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("bad body: %w", err)
@@ -461,7 +484,7 @@ func jsonLimit(r *http.Request, v any) error {
 // malformed → 400. (The previous tail recursed on itself — any malformed
 // body hung the handler.)
 func (s *Server) bodyErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, errBodyTooLarge) {
+	if errors.Is(err, errBodyTooLarge) || errors.Is(err, errBatchTooLarge) {
 		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
 		return
 	}

@@ -897,6 +897,9 @@ GET    /v1/scene            → ordered list of shader descriptors + each's stat
 DELETE /v1/scene            → remove all shaders except roomtone (restore blank default)
 POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <pos|null>,
                                     "mask"?: [<light id>…], "muted"?: bool }  → shader obj
+POST   /v1/scene/batch      body: { "ops": [ { "op": "create"|"script"|"delete"|"move"|"mask"|"muted"|"roomtone",
+                                    …that endpoint's body, "shader": <id|ref> } … ] }
+                                 → every op made in one step, or none; per-op results + changed shaders
 GET    /v1/shader/{id}      → shader descriptor
 PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
 DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)
@@ -959,7 +962,8 @@ built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript`
 process**: linking a ~100 MB CGO/V8 runtime into the long-lived control process adds a
 second, larger crash surface and slows every build for one convenience. Spawn+compile ≈
 30–150 ms per write, fine on an interactive edit path; if it's down the write still
-succeeds and the runtime heal path (§5.5) is the backstop. Bodies are capped at 256 KiB;
+succeeds and the runtime heal path (§5.5) is the backstop. Bodies are capped at 256 KiB
+(a batch at 4 MiB, each script in it at 256 KiB);
 a frontend may offer a cosmetic `new Function()` pre-check, never the trust boundary.
 That is the contract, stated plainly: `--check` rejection is **best-effort and fast-fail**
 at the editor; it is *not* the trust boundary — the runtime heal path is the guarantee.
