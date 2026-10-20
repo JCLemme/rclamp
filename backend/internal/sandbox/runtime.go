@@ -108,8 +108,10 @@ type Runner struct {
 	// timers is a FIFO priority queue: entries ordered by (at, id), so
 	// co-due timers fire in scheduling order, not Go-map iteration order
 	// (container/heap is deliberately used instead of a map scan).
-	timers    timerHeap
-	timerIdx  map[int64]int // heap indices for O(log n) clearTimeout removal
+	timers timerHeap
+	// timerIdx finds a pending timer by id for clearTimeout; the entry's own
+	// index (which timerHeap keeps current as entries move) is where it is.
+	timerIdx  map[int64]*timerEntry
 	nextTimer int64
 	// firing is the timer whose callback (or its microtasks) is running. It is
 	// out of the heap meanwhile, so clearTimer finds it here instead.
@@ -217,7 +219,7 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		fetchCh:    make(chan fetchResult, 64),
 		evalCh:     make(chan evalReq, evalQueue),
 		timers:     timerHeap{},
-		timerIdx:   map[int64]int{},
+		timerIdx:   map[int64]*timerEntry{},
 		pending:    map[int64]*v8.PromiseResolver{},
 		ctrlAbort:  map[int64]map[int64]context.CancelFunc{},
 		fetchCtrl:  map[int64]int64{},
@@ -902,7 +904,7 @@ func (r *Runner) scheduleTimer(period time.Duration, fn *v8.Function, interval b
 	}
 	e := &timerEntry{id: id, at: time.Now().Add(period), period: p, fn: fn, args: args}
 	heap.Push(&r.timers, e)
-	r.timerIdx[id] = e.index
+	r.timerIdx[id] = e
 	return id
 }
 
@@ -944,7 +946,7 @@ func (r *Runner) runDueTimers(now time.Time) {
 			// An interval keeps its function and args for the next fire.
 			top.at = now.Add(top.period)
 			heap.Push(&r.timers, top)
-			r.timerIdx[top.id] = top.index
+			r.timerIdx[top.id] = top
 			continue
 		}
 		top.release()
@@ -967,7 +969,7 @@ func (e *timerEntry) release() {
 
 // clearTimer removes a pending timer and releases its handles.
 func (r *Runner) clearTimer(id int64) {
-	i, ok := r.timerIdx[id]
+	e, ok := r.timerIdx[id]
 	if !ok {
 		// A timer cleared from its own callback is out of the heap while it
 		// runs: turning it into a one-shot keeps runDueTimers from re-arming
@@ -977,11 +979,9 @@ func (r *Runner) clearTimer(id int64) {
 		}
 		return
 	}
-	e := heap.Remove(&r.timers, i)
+	heap.Remove(&r.timers, e.index)
 	delete(r.timerIdx, id)
-	if t, ok := e.(*timerEntry); ok {
-		t.release()
-	}
+	e.release()
 }
 
 // dropAsync forgets the previous script's async work on a reload, as

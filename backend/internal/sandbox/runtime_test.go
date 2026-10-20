@@ -823,6 +823,28 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	}
 }
 
+// TestClearTimeoutAfterReorder pins clearTimeout removing the timer it names
+// after the heap has reordered: two sooner timers move the first one, and
+// clearing it must not clear (or crash on) another.
+func TestClearTimeoutAfterReorder(t *testing.T) {
+	script := readRealPrelude(t) + `
+var a = setTimeout(function () { console.log('REORDER:a fired'); }, 300);
+setTimeout(function () { console.log('REORDER:b'); }, 100);
+setTimeout(function () { console.log('REORDER:c'); }, 50);
+clearTimeout(a);
+setTimeout(function () { console.log('REORDER:done'); }, 400);
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	commit()
+	waitLog(t, br, logs, "REORDER:done", 3*time.Second)
+	got := strings.Join(*logs, " ")
+	if strings.Contains(got, "a fired") || !strings.Contains(got, "REORDER:b") || !strings.Contains(got, "REORDER:c") {
+		t.Fatalf("clearTimeout(a) cleared the wrong timer: %v", *logs)
+	}
+}
+
 // TestAbortSignalTimeout pins AbortSignal.timeout: a fetch with a short
 // timeout rejects with "Aborted" (not the 30s backstop).
 func TestAbortSignalTimeout(t *testing.T) {
