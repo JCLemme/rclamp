@@ -5,14 +5,13 @@
 //
 // The standard web APIs are not here: the sandbox itself provides them as
 // globals, implemented to their specifications (internal/sandbox/web/):
-//   - fetch(url, opts)           → Promise<Response>, resolved on the headers;
-//                                  Response .ok/.status/.headers.get(name),
-//                                  .body (a byte ReadableStream), .bodyUsed and
-//                                  .arrayBuffer()/.bytes()/.text()/.json()
+//   - fetch, Headers, Request, Response (WHATWG Fetch, as a WinterTC runtime
+//     without CORS or cookies: absolute URLs only)
 //   - ReadableStream, WritableStream, TransformStream (+ readers, writers,
 //     controllers, queuing strategies), TextEncoder, TextDecoder,
 //     TextEncoderStream, TextDecoderStream, AbortController, AbortSignal,
-//     Event, EventTarget, DOMException
+//     Event, EventTarget, DOMException, URL, URLSearchParams, Blob, File,
+//     FormData
 //   - setTimeout/setInterval     → numeric id; clears via clearTimeout/
 //                                  clearInterval (Go bridges)
 //

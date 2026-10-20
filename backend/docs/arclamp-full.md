@@ -408,8 +408,10 @@ Timers follow the browser task model, not the microtask model:
 `fetch` and the standard APIs around it are the sandbox's **web platform layer**
 (`internal/sandbox/web/`), implemented to their specifications and checked against the Web
 Platform Tests (`TestWPT`: the vendored WPT files for Streams, Encoding, DOM events and
-abort, and `DOMException`; every failure is listed with its reason in
-`testdata/wpt/expectations.json`, all of them APIs the sandbox doesn't have):
+abort, `DOMException`, Fetch, the File API and `FormData`, the network ones against a Go
+stand-in for wptserve, `wptserve_test.go`; every failure is listed with its reason in
+`testdata/wpt/expectations.json`, all of them APIs the sandbox doesn't have or the
+deviations below):
 
 - **Streams** (WHATWG Streams): `ReadableStream` (default and byte streams, BYOB readers,
   `tee`, `pipeTo`/`pipeThrough`, async iteration, `from`), `WritableStream`,
@@ -421,12 +423,32 @@ abort, and `DOMException`; every failure is listed with its reason in
   tables, `encoding.go`), `TextEncoderStream`, `TextDecoderStream`.
 - **DOM / WebIDL**: `Event`, `CustomEvent`, `EventTarget`, `AbortController`, `AbortSignal`
   (`abort`, `timeout`, `any`, `throwIfAborted`, `onabort`), `DOMException`.
-- **Fetch**: `fetch()` resolves as soon as the response headers arrive; `res.body` is a
-  byte `ReadableStream` (null for a null-body status or a `HEAD` request), and
-  `bodyUsed`/`arrayBuffer()`/`bytes()`/`text()`/`json()` follow the body mixin (a body
-  reads once). An aborted signal rejects `fetch` with its reason (an `AbortError`, a
-  `TimeoutError` from `AbortSignal.timeout`, or the reason given to `abort()`) and errors a
-  body still streaming with it; a network failure is a `TypeError`.
+- **URL** (WHATWG URL): `URL`, `URLSearchParams`, from the core-js build vendored from
+  kuoruan/v8go-polyfills (MIT, `web/url.js`).
+- **File API / XHR**: `Blob`, `File`, `FormData` (with the HTML multipart/form-data
+  encoding).
+- **Fetch** (WHATWG Fetch, as a WinterTC runtime that supports neither CORS nor cookies):
+  `fetch()`, `Headers`, `Request`, `Response` (`error`, `redirect`, `json`, `clone`), and
+  the body mixin (`body`, `bodyUsed`, `arrayBuffer`, `blob`, `bytes`, `formData`, `json`,
+  `text`, `textStream`; a body reads once). A body can be a string, a `BufferSource`, a
+  `Blob`, `FormData`, `URLSearchParams` or a `ReadableStream` (which needs `duplex:
+  "half"` and streams out). Methods are normalized, headers validated, and the cache,
+  redirect (`follow`, up to 20; `error`; `manual`, an opaque-redirect response),
+  `integrity` (SRI, SHA-256/384/512), `keepalive` and `mode` options handled as the
+  standard says. `fetch()` resolves as soon as the response headers arrive; `res.body` is
+  a byte `ReadableStream` (null for a null-body status or a `HEAD` request). An aborted
+  signal rejects `fetch` with its reason (an `AbortError`, a `TimeoutError` from
+  `AbortSignal.timeout`, or the reason given to `abort()`) and errors a body still
+  streaming with it; a network failure is a `TypeError`. `data:` and `about:blank` URLs
+  fetch too; `blob:` and `file:` URLs are network errors.
+
+  As a WinterTC runtime the sandbox has no origin, so there is no CORS: every response is
+  `basic`, `no-cors` gives no opaque responses, and no `Origin` or `Referer` goes out (a
+  request's `referrer` is the client). Without cookies, `Cookie`, `Set-Cookie` and
+  `Origin` aren't forbidden headers, and `getSetCookie()` reads `Set-Cookie`. There is no
+  API base URL, so a relative URL is a `TypeError`, and no HTTP cache: every request goes
+  to the network (with the `Cache-Control`/`Pragma` headers its cache mode adds), and
+  `only-if-cached` is a network error.
 
 The layer runs once when a sandbox's context is created, before any shader, and ships
 inside the sandbox binary with the Go bridges it calls, so the two can't drift apart. Go
@@ -440,13 +462,15 @@ small body moves into JS whether or not anything reads it. Bytes cross through a
 waiting for the headers time out after 30 s (a network error); the body has no deadline,
 and TCP keepalives notice a peer that has gone. A sandbox holds at most 64 open fetches
 (in flight, or with a body not yet read to its end or cancelled); more wait their turn, as
-a browser waits for a connection. Response headers are returned lowercased (string values)
-and exposed via `Response.headers.get(name)`; `Set-Cookie` is dropped (multi-value).
-
-Not yet standard: `fetch`'s request side (a non-string body is `JSON.stringify`'d as
-`application/json`, every method is uppercased, `headers` is a plain object or a JSON
-string; no `Request`, `Headers` or `Response` classes, `redirect`/`credentials`/`mode`
-options, or `blob()`/`formData()`/`clone()`).
+a browser waits for a connection. Go makes one HTTP request per call (`__arclamp_fetch`)
+and follows no redirects: the layer runs the fetch algorithm, redirects included. Go
+undoes `gzip` and `deflate` (which it offers in `Accept-Encoding`) and leaves the
+response's headers as sent. A `ReadableStream` request body streams to Go the same way a
+response body streams from it, through a 64 KiB buffer the layer waits on while it is full
+(`__arclamp_upload_write`, `__arclamp_upload_wake`), at most 64 KiB a Run pass so a stream
+that is always ready can't hold the V8 thread; a queued fetch's stream isn't read until
+the fetch starts. Go also keeps the 64 KiB quota on keepalive bodies in flight. Header
+names go out in the case they were given, one line per name.
 
 ### 5.4 Capping runaway shaders
 
@@ -519,15 +543,15 @@ to every shader script** — a single `SET_SCRIPT` compilation unit of
   lights }` convenience accessors from §7.4);
 - provide arclamp's own browser-flavored helpers: `crypto.randomUUID()` (Go bridge,
   RFC 4122 v4), `atob`/`btoa` (Go bridge, base64), and `console.log/error/warn`. The
-  standard web APIs (`fetch`, Streams, `TextDecoder`, `AbortController`, ...) are not the
-  prelude's: the sandbox provides them itself (§5.3), as it does
+  standard web APIs (`fetch`, Streams, `TextDecoder`, `AbortController`, `URL`, ...) are
+  not the prelude's: the sandbox provides them itself (§5.3), as it does
   `setTimeout`/`setInterval`/`clearTimeout` (numeric ids, browser task semantics; extra
   args forwarded to the callback);
 - the `udp` wrapper around the UDP bridge (§5.7); like everything else in the
   prelude it is prepended to every shader, shadowable but not bypassable;
-- a second prepended file `prelude-url.js` (vendored WHATWG `URL` + `URLSearchParams`
-  bundle, MIT/whatwg-url) supplies the URL surface; it re-reads with the prelude on
-  SIGHUP and is composed into the same prepended unit;
+- an optional second prepended file (`-prelude-url`, once the `URL` bundle the sandbox now
+  has built in) re-reads with the prelude on SIGHUP and is composed into the same
+  prepended unit;
 - be the **seam for the spec's "shaders can import libraries"**: when that lands, it
   becomes an `arclamp.require("name")` hook backed by a server-side library directory —
   nothing else in the pipeline needs to change.
@@ -603,10 +627,11 @@ Shaders may do network calls. So we must decide what we expose:
 
 | Capability | Exposed API |
 |---|---|
-| Networking | `fetch(url, opts)` → Promise<Response> with `signal` (resolves on the headers, 30 s to get them); `res.body` a byte `ReadableStream` (backpressured, no deadline); `AbortController` for cancellation (§5.3). Non-string request bodies auto-`JSON.stringify` + `application/json`; method uppercased; `text/plain;charset=UTF-8` default for string bodies |
+| Networking | WHATWG `fetch`, `Headers`, `Request`, `Response` (WinterTC: no CORS, no cookies, no HTTP cache; relative URLs are a `TypeError`); resolves on the headers, 30 s to get them; `res.body` a byte `ReadableStream` (backpressured, no deadline); `ReadableStream` request bodies stream out; `AbortController` for cancellation (§5.3) |
 | Streams / text | WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`, ...), `TextEncoder`/`TextDecoder` (every WHATWG encoding) and their streams (§5.3) |
 | Timers | `setTimeout` / `setInterval` / `clearTimeout` (Go bridge; FIFO priority heap, per-timer microtask checkpoint, watchdog-covered) |
-| URLs / entropy | WHATWG `URL` + `URLSearchParams` (vendored `prelude-url.js`); `crypto.randomUUID()` (RFC 4122 v4) |
+| Files / forms | `Blob`, `File`, `FormData` (§5.3) |
+| URLs / entropy | WHATWG `URL` + `URLSearchParams` (built in, §5.3); `crypto.randomUUID()` (RFC 4122 v4) |
 | Base64 | `atob`/`btoa` (Go bridge, `encoding/base64`; throw on invalid input) |
 | Timeouts | `AbortSignal.timeout(ms)`, `AbortSignal.any(signals)` — abort with a `TimeoutError` / the first reason (§5.3) |
 | Console | `console.log/error/warn` → JSON `LOG` frames to orchestrator (feeds `audit.log` + `/v1/scene/log`) |
@@ -1149,12 +1174,12 @@ binary decode path end to end.
 - **Log aggregation:** the orchestrator merges every sandbox's `console.log` and stderr into
   one structured stream tagged with `shader_id`, so headless runs and restarts stay
   debuggable from one place.
-- **`fetch` bridge:** exposes method/url/headers/body, and aborting (the platform layer's
-  `AbortSignal`); the response body streams with backpressure (§5.3), connecting and the
-  headers time out after 30 s and TCP keepalives catch a dead connection mid-body (abort via
-  a signal for explicit cancellation); TLS verification is always on — there is no
-  `insecure` flag unless explicitly configured. Response headers are lowercased string
-  values; `Set-Cookie` is dropped.
+- **`fetch` bridge:** one HTTP request per call (method, URL, headers, and a body or an
+  upload stream), and aborting (the platform layer's `AbortSignal`); redirects and the
+  rest of the fetch algorithm run in the platform layer. Both bodies stream with
+  backpressure (§5.3), connecting and the headers time out after 30 s and TCP keepalives
+  catch a dead connection mid-body (abort via a signal for explicit cancellation); TLS
+  verification is always on — there is no `insecure` flag unless explicitly configured.
 
 ---
 

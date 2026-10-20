@@ -8,6 +8,7 @@ package sandbox
 
 import (
 	"bufio"
+	"bytes"
 	"container/heap"
 	"context"
 	"crypto/rand"
@@ -21,6 +22,8 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -136,6 +139,17 @@ type Runner struct {
 	// bodyWake carries wakes from the fetch workers.
 	bodies   map[int64]*fetchBody
 	bodyWake chan *fetchBody
+	// uploads maps fetch id → its streamed request body (body.go), until the
+	// platform ends it or the fetch finishes (V8 thread only). uploadWake
+	// carries wakes from the fetch workers.
+	uploads    map[int64]*fetchUpload
+	uploadWake chan *fetchUpload
+	// uploadNudge holds wakes the V8 thread itself has for the platform (an
+	// upload's fetch has started, or finished), delivered with the others.
+	uploadNudge []*fetchUpload
+	// keepalive maps fetch id → its body's length, for the keepalive
+	// requests not yet finished (V8 thread only).
+	keepalive map[int64]int
 
 	// udpSockets maps socket key -> live socket. Owned by the V8 thread
 	// (bind/recv/send/close/closeAllUDP); the per-socket reader goroutine
@@ -206,14 +220,16 @@ func (h *timerHeap) Pop() any {
 	return e
 }
 
-// fetchResult is a fetch's response headers, or its failure before them. The
-// body follows separately (r.bodies).
+// fetchResult is a fetch's response head, or its failure before it. The body
+// follows separately (r.bodies). headers are name, value, name, value, ...,
+// as JS byte strings.
 type fetchResult struct {
-	id      int64
-	status  int
-	headers map[string]string
-	errMsg  string
-	aborted bool
+	id         int64
+	status     int
+	statusText string
+	headers    []string
+	errMsg     string
+	aborted    bool
 }
 
 // New creates a runner bound to stdin/stdout. The prelude + script arrive
@@ -232,6 +248,9 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		inflight:   map[int64]context.CancelFunc{},
 		bodies:     map[int64]*fetchBody{},
 		bodyWake:   make(chan *fetchBody, 2*maxOpenFetches),
+		uploads:    map[int64]*fetchUpload{},
+		keepalive:  map[int64]int{},
+		uploadWake: make(chan *fetchUpload, 2*maxOpenFetches),
 		udpSockets: map[int64]*udpSocket{},
 		startTime:  time.Now(),
 		watchStop:  make(chan struct{}),
@@ -1050,8 +1069,14 @@ func (r *Runner) closeAllFetches() {
 	for _, b := range r.bodies {
 		b.close()
 	}
+	for _, u := range r.uploads {
+		u.close() // its script is gone: no one to wake
+	}
 	clear(r.inflight)
 	clear(r.bodies)
+	clear(r.uploads)
+	clear(r.keepalive)
+	r.uploadNudge = nil
 	r.queued = nil
 }
 
@@ -1087,16 +1112,21 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 		r.drainMicrotasks(func() { res.Reject(errVal) })
 		return
 	}
-	body, _ := json.Marshal(map[string]any{
-		"status":  fr.status,
-		"ok":      fr.status >= 200 && fr.status < 300,
-		"body":    fr.id, // streams on: the prelude reads it by id
-		"headers": fr.headers,
+	headers := fr.headers
+	if headers == nil {
+		headers = []string{}
+	}
+	// As JSON text, for the platform to parse: a string can't be a thenable,
+	// so no Object.prototype.then a shader defines gets between them.
+	head, _ := json.Marshal(map[string]any{
+		"status":     fr.status,
+		"statusText": fr.statusText,
+		"headers":    headers,
 	})
-	obj, err := v8.JSONParse(r.ctx, string(body))
+	hv, err := v8.NewValue(r.iso, string(head))
 	if err == nil {
-		r.retire(obj)
-		r.drainMicrotasks(func() { res.Resolve(obj) })
+		r.retire(hv)
+		r.drainMicrotasks(func() { res.Resolve(hv) })
 		return
 	}
 	r.drainMicrotasks(nil)
@@ -1108,42 +1138,81 @@ type fetchJob struct {
 	id      int64
 	method  string
 	url     string
-	headers map[string]string
-	body    string
+	headers [][2]string // as sent: byte strings isomorphic-encoded
+	body    []byte
+	upload  *fetchUpload // a streamed body, in place of body
+	fresh   bool         // on a new connection (a 421 retry)
 }
 
-// fetchCallback implements __arclamp_fetch(url, {method, headers, body}) and
-// returns { id, response }: response is a promise that resolves, on the V8
-// thread through fetchCh, once the response headers arrive ({ status, ok,
-// headers }) and rejects with the failure's message if they never do. The body
-// then streams into r.bodies[id] (body.go). The platform's fetch()
-// (web/fetch.js) owns everything the standard defines on top: the Response,
-// its body stream, and aborting (through __arclamp_fetch_abort).
+// fetchCallback implements __arclamp_fetch({url, method, headers, body,
+// keepalive, fresh}): one HTTP request, its redirects not followed. headers
+// is a flat [name, value, ...] array of byte strings; body is null, a
+// SharedArrayBuffer of the bytes, or true for a body the platform streams
+// through __arclamp_upload_write. It returns { id, response }: response is a
+// promise that resolves, on the V8 thread through fetchCh, once the response
+// head arrives (with its JSON: { status, statusText, headers }) and rejects
+// with the failure's message if it never does. A keepalive request whose
+// body would take those not yet finished past 64 KiB throws instead. The body then streams into r.bodies[id]
+// (body.go). The platform's fetch() (web/fetch.js) owns everything the
+// standard defines on top: redirects, the Response and its body stream, and
+// aborting (through __arclamp_fetch_abort).
 func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	ctx := info.Context()
 	args := info.Args()
-	if len(args) == 0 || !args[0].IsString() {
-		return nil, r.typeError("fetch: url argument required")
+	if len(args) == 0 || !args[0].IsObject() {
+		return nil, r.typeError("fetch: request argument required")
 	}
-	job := &fetchJob{url: args[0].String(), method: "GET"}
-	if len(args) > 1 && args[1].IsObject() {
-		o := r.object(args[1])
-		if mv := r.get(o, "method"); mv != nil && !mv.IsUndefined() {
-			job.method = strings.ToUpper(mv.String())
+	o := r.object(args[0])
+	uv := r.get(o, "url")
+	if uv == nil || !uv.IsString() {
+		return nil, r.typeError("fetch: url required")
+	}
+	job := &fetchJob{url: uv.String(), method: "GET"}
+	if mv := r.get(o, "method"); mv != nil && mv.IsString() {
+		job.method = mv.String()
+	}
+	if hv := r.get(o, "headers"); hv != nil && hv.IsArray() {
+		arr := r.object(hv)
+		n := int64(0)
+		if lv := r.get(arr, "length"); lv != nil {
+			n = lv.Integer()
 		}
-		if bv := r.get(o, "body"); bv != nil && !bv.IsUndefined() {
-			job.body = bv.String()
-		}
-		if hv := r.get(o, "headers"); hv != nil && !hv.IsUndefined() {
-			if hv.IsObject() {
-				// Direct __arclamp_fetch callers may pass a headers object.
-				if j, err := v8.JSONStringify(ctx, hv); err == nil {
-					_ = json.Unmarshal([]byte(j), &job.headers)
-				}
-			} else if hv.IsString() {
-				// The platform's fetch() forwards headers as a JSON string.
-				_ = json.Unmarshal([]byte(hv.String()), &job.headers)
+		for i := int64(0); i+1 < n; i += 2 {
+			name, _ := arr.GetIdx(uint32(i))
+			value, _ := arr.GetIdx(uint32(i + 1))
+			r.retire(name, value)
+			if name != nil && value != nil {
+				job.headers = append(job.headers, [2]string{isomorphicEncode(name.String()), isomorphicEncode(value.String())})
 			}
+		}
+	}
+	if bv := r.get(o, "body"); bv != nil {
+		switch {
+		case bv.IsSharedArrayBuffer():
+			b, release, err := bv.SharedArrayBufferGetContents()
+			if err != nil {
+				return nil, r.typeError("fetch: " + err.Error())
+			}
+			job.body = append([]byte{}, b...)
+			release()
+		case bv.IsBoolean() && bv.Boolean():
+			job.upload = newFetchUpload(r)
+		}
+	}
+	if fv := r.get(o, "fresh"); fv != nil && fv.IsBoolean() {
+		job.fresh = fv.Boolean()
+	}
+	keepalive := false
+	if kv := r.get(o, "keepalive"); kv != nil && kv.IsBoolean() {
+		keepalive = kv.Boolean() && job.body != nil
+	}
+	if keepalive {
+		inflight := 0
+		for _, n := range r.keepalive {
+			inflight += n
+		}
+		if inflight+len(job.body) > 64<<10 {
+			return nil, r.typeError("keepalive request bodies in flight would pass 64 KiB")
 		}
 	}
 	res, err := v8.NewPromiseResolver(ctx)
@@ -1151,6 +1220,13 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		return nil, err
 	}
 	job.id = r.fetchSeq.Add(1)
+	if keepalive {
+		r.keepalive[job.id] = len(job.body)
+	}
+	if job.upload != nil {
+		job.upload.id = job.id
+		r.uploads[job.id] = job.upload
+	}
 	r.pending[job.id] = res
 	if len(r.inflight) < maxOpenFetches {
 		r.startFetch(job)
@@ -1167,26 +1243,45 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 	return obj, nil
 }
 
-// startFetch starts job on a worker: its promise resolves on the headers, and
-// the body then streams into r.bodies[job.id].
+// startFetch starts job on a worker: its promise resolves on the response
+// head, and the body then streams into r.bodies[job.id].
 func (r *Runner) startFetch(job *fetchJob) {
 	fetchCtx, cancel := context.WithCancel(context.Background())
 	r.inflight[job.id] = cancel
 	b := newFetchBody(job.id)
 	r.bodies[job.id] = b
+	if job.upload != nil {
+		// Its bytes can go in now, which the platform hears with a nudge.
+		job.upload.started = true
+		r.uploadNudge = append(r.uploadNudge, job.upload)
+	}
 	go func() {
 		defer cancel() // release the context once the worker is done
 		fr := fetchResult{id: job.id}
-		req, err := http.NewRequestWithContext(fetchCtx, job.method, job.url, strings.NewReader(job.body))
+		var body io.Reader
+		if job.upload != nil {
+			body = job.upload
+		} else if job.body != nil {
+			body = bytes.NewReader(job.body)
+		}
+		req, err := http.NewRequestWithContext(fetchCtx, job.method, job.url, body)
 		if err != nil {
+			if job.upload != nil {
+				job.upload.Close()
+			}
 			fr.errMsg = err.Error()
 			r.sendFetchResult(fr)
 			return
 		}
-		for k, v := range job.headers {
-			req.Header.Set(k, v)
+		if job.upload != nil {
+			req.ContentLength = -1 // chunked
 		}
-		resp, err := fetchClient.Do(req)
+		setRequestHeaders(req, job.headers)
+		client := fetchClient
+		if job.fresh {
+			client = freshFetchClient
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
 			r.sendFetchResult(fr)
@@ -1194,19 +1289,79 @@ func (r *Runner) startFetch(job *fetchJob) {
 		}
 		defer resp.Body.Close()
 		fr.status = resp.StatusCode
-		hdrs := make(map[string]string, len(resp.Header))
-		for k, vs := range resp.Header {
-			if strings.EqualFold(k, "Set-Cookie") {
-				continue // multi-value and sensitive; the shape is string-only
-			}
-			if len(vs) > 0 {
-				hdrs[strings.ToLower(k)] = vs[0]
-			}
-		}
-		fr.headers = hdrs
-		r.sendFetchResult(fr) // the promise resolves on the headers
-		r.pump(fetchCtx, b, resp.Body)
+		fr.statusText, fr.headers = responseHead(resp)
+		r.sendFetchResult(fr) // the promise resolves on the head
+		r.pump(fetchCtx, b, decodeContent(resp))
 	}()
+}
+
+// setRequestHeaders puts the platform's headers on req. Names keep the case
+// they came in, as Fetch's header list does, one line per name with its
+// values combined; User-Agent goes in canonical, since net/http looks for it
+// to add its own. Without an Accept-Encoding, it offers the codings
+// decodeContent undoes.
+func setRequestHeaders(req *http.Request, headers [][2]string) {
+	var names []string
+	values := map[string][]string{}
+	sent := map[string]string{}
+	for _, h := range headers {
+		l := strings.ToLower(h[0])
+		if _, ok := sent[l]; !ok {
+			sent[l] = h[0]
+			names = append(names, l)
+		}
+		values[l] = append(values[l], h[1])
+	}
+	for _, l := range names {
+		name := sent[l]
+		if l == "user-agent" {
+			name = "User-Agent"
+		}
+		req.Header[name] = []string{strings.Join(values[l], ", ")}
+	}
+	if _, ok := sent["accept-encoding"]; !ok {
+		req.Header["Accept-Encoding"] = []string{"gzip, deflate"}
+	}
+}
+
+// responseHead is a response's status message (none over HTTP/2, which has
+// no reason phrase) and its headers, name, value, ..., names lowercased, as
+// JS byte strings.
+func responseHead(resp *http.Response) (statusText string, headers []string) {
+	if resp.ProtoMajor < 2 {
+		statusText = isomorphicDecode(strings.TrimPrefix(strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode)), " "))
+	}
+	names := make([]string, 0, len(resp.Header))
+	for k := range resp.Header {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	for _, k := range names {
+		for _, v := range resp.Header[k] {
+			headers = append(headers, isomorphicDecode(strings.ToLower(k)), isomorphicDecode(v))
+		}
+	}
+	return statusText, headers
+}
+
+// isomorphicEncode is the bytes of a JS byte string (each code point at most
+// U+00FF), which v8go hands Go as UTF-8.
+func isomorphicEncode(s string) string {
+	b := make([]byte, 0, len(s))
+	for _, c := range s {
+		b = append(b, byte(c))
+	}
+	return string(b)
+}
+
+// isomorphicDecode is the JS byte string for bytes: one code point per byte.
+func isomorphicDecode(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		sb.WriteRune(rune(s[i]))
+	}
+	return sb.String()
 }
 
 // sendFetchResult hands a worker's result to the Run loop, or drops it if Run
@@ -1234,6 +1389,11 @@ func (r *Runner) fetchAbortCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 	for i, job := range r.queued {
 		if job.id == id {
 			r.queued = append(r.queued[:i], r.queued[i+1:]...)
+			if job.upload != nil {
+				job.upload.close() // the platform has stopped it already
+				delete(r.uploads, id)
+			}
+			delete(r.keepalive, id)
 			return nil
 		}
 	}
@@ -1270,6 +1430,9 @@ func (r *Runner) bindGlobals(global *v8.ObjectTemplate) {
 	global.Set("__arclamp_body_read", r.bridge(r.bodyReadCallback), v8.ReadOnly)
 	global.Set("__arclamp_body_cancel", r.bridge(plain(r.bodyCancelCallback)), v8.ReadOnly)
 	global.Set("__arclamp_fetch_abort", r.bridge(plain(r.fetchAbortCallback)), v8.ReadOnly)
+	global.Set("__arclamp_upload_write", r.bridge(r.uploadWriteCallback), v8.ReadOnly)
+	global.Set("__arclamp_upload_end", r.bridge(plain(r.uploadEndCallback)), v8.ReadOnly)
+	global.Set("__arclamp_digest", r.bridge(r.digestCallback), v8.ReadOnly)
 	global.Set("__arclamp_encoding_name", r.bridge(r.encodingNameCallback), v8.ReadOnly)
 	global.Set("__arclamp_text_decode", r.bridge(r.textDecodeCallback), v8.ReadOnly)
 	global.Set("__arclamp_log", r.bridge(plain(r.logCallback)), v8.ReadOnly)

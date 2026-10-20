@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -86,7 +87,8 @@ function update(prev, current_time, initial_time) {
 
 // TestFetchPollingDoesNotFillHeap polls a 64 KiB response 1500 times, 94 MiB
 // in all, and watches the heap. Each response used to stay pinned until the
-// process exited, so the heap grew by every byte fetched.
+// process exited, so the heap grew by every byte fetched. Every poll passes
+// the same signal, which must not keep each request's own (dependent) signal.
 func TestFetchPollingDoesNotFillHeap(t *testing.T) {
 	body := strings.Repeat("x", 64<<10)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,11 +98,21 @@ func TestFetchPollingDoesNotFillHeap(t *testing.T) {
 
 	const polls = 1500
 	script := readRealPrelude(t) + fmt.Sprintf(`
-var n = 0;
+var n = 0, ctrl = new AbortController();
 function poll() {
-  fetch('%s').then(function (res) { return res.text(); }).then(function (s) {
+  fetch('%s', { signal: ctrl.signal }).then(function (res) { return res.text(); }).then(function (s) {
     if (s.length !== %d) { console.log('POLL:short ' + s.length); return; }
-    if (++n === %d) { console.log('POLL:done'); return; }
+    if (++n === %d) {
+      // After a collection, in a later task, the requests' signals are gone.
+      setTimeout(function () {
+        gc();
+        setTimeout(function () {
+          var live = __arclamp_web.signalState(ctrl.signal).dependents.filter(function (r) { return r.deref(); });
+          console.log('POLL:done ' + live.length);
+        }, 0);
+      }, 0);
+      return;
+    }
     poll();
   }).catch(function (e) { console.log('POLL:error ' + e); });
 }
@@ -119,6 +131,14 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	commit()
 	waitLog(t, br, logs, "POLL:done", 60*time.Second)
 	t.Logf("peak heap %.1f MiB over %d MiB fetched", float64(peak.Load())/(1<<20), polls*len(body)>>20)
+	for _, m := range *logs {
+		if n, ok := strings.CutPrefix(m, "POLL:done "); ok {
+			// The last few requests' may still be in reach; not one per request.
+			if d, _ := strconv.Atoi(n); d > 10 {
+				t.Fatalf("the signal still holds %d of %d requests' signals", d, polls)
+			}
+		}
+	}
 	if peak.Load() > 24<<20 {
 		t.Fatalf("heap peaked at %.1f MiB; fetch responses are being kept", float64(peak.Load())/(1<<20))
 	}

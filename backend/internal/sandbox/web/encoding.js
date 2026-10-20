@@ -216,6 +216,14 @@
 		return runDecoder(newDecoder("utf-8", false, false), bytes, true);
 	};
 
+	// utf8DecodeWithoutBOM is "UTF-8 decode without BOM": a BOM stays.
+	web.utf8DecodeWithoutBOM = function (bytes) {
+		return runDecoder(newDecoder("utf-8", false, true), bytes, true);
+	};
+
+	// utf8Encode is "UTF-8 encode" of a scalar value string.
+	web.utf8Encode = utf8Encode;
+
 	// --- the streams ---
 
 	var transforms = new WeakMap();
@@ -232,7 +240,7 @@
 		label = web.toDOMString(label);
 		var o = decoderOptions(options, "TextDecoderOptions");
 		var d = newDecoder(getEncoding(label, "TextDecoderStream"), o.fatal, o.ignoreBOM);
-		var transform = new TransformStream({
+		var transform = new TransformStream(web.dict({
 			transform: function (chunk, controller) {
 				var out = runDecoder(d, bufferSourceBytes(checkBufferSource(chunk, "TextDecoderStream chunk")), false);
 				if (out !== "") controller.enqueue(out);
@@ -241,7 +249,7 @@
 				var out = runDecoder(d, null, true);
 				if (out !== "") controller.enqueue(out);
 			}
-		});
+		}), web.dict({}), web.dict({}));
 		transforms.set(this, { decoder: d, transform: transform });
 	}
 	web.iface(TextDecoderStream, "TextDecoderStream", 0);
@@ -256,7 +264,7 @@
 	function TextEncoderStream() {
 		web.requireNew(new.target, "TextEncoderStream");
 		var leading = ""; // a leading surrogate split from its trailing one
-		var transform = new TransformStream({
+		var transform = new TransformStream(web.dict({
 			transform: function (chunk, controller) {
 				var s = leading + web.toDOMString(chunk);
 				leading = "";
@@ -271,7 +279,7 @@
 			flush: function (controller) {
 				if (leading !== "") controller.enqueue(new Uint8Array([0xEF, 0xBF, 0xBD]));
 			}
-		});
+		}), web.dict({}), web.dict({}));
 		transforms.set(this, { transform: transform });
 	}
 	web.iface(TextEncoderStream, "TextEncoderStream", 0);
