@@ -1,22 +1,27 @@
 // arclamp prelude — injected (prepended) into every sandbox script (§5.6).
-// It wires the console helpers, a Response-shaped fetch() with AbortController
-// support, and setTimeout/setInterval around the low-level Go bridges, and
-// stays the seam where a future library loader (arclamp.require) plugs in.
+// It wires the console helpers, crypto.randomUUID, atob/btoa and the udp
+// sockets around the low-level Go bridges, and stays the seam where a future
+// library loader (arclamp.require) plugs in.
 //
-// The surface deliberately mirrors the browser subset the sandbox supports:
-//   - fetch(url, opts)           → Promise<Response> (GET/POST/... , headers,
-//                                   body, signal); no CORS/same-origin
-//   - AbortController            → { signal, abort() }; an aborted signal
-//                                  rejects in-flight and future fetches
-//   - Response                   → .ok/.status/.headers.get(name) and
-//                                  Promise-returning .text()/.json()
+// The standard web APIs are not here: the sandbox itself provides them as
+// globals, implemented to their specifications (internal/sandbox/web/):
+//   - fetch(url, opts)           → Promise<Response>, resolved on the headers;
+//                                  Response .ok/.status/.headers.get(name),
+//                                  .body (a byte ReadableStream), .bodyUsed and
+//                                  .arrayBuffer()/.bytes()/.text()/.json()
+//   - ReadableStream, WritableStream, TransformStream (+ readers, writers,
+//     controllers, queuing strategies), TextEncoder, TextDecoder,
+//     TextEncoderStream, TextDecoderStream, AbortController, AbortSignal,
+//     Event, EventTarget, DOMException
 //   - setTimeout/setInterval     → numeric id; clears via clearTimeout/
-//                                  clearInterval; native (pure V8) Promise
-//                                  semantics preserved
-//   - console.log/error/warn     → tagged LOG frames to the orchestrator
+//                                  clearInterval (Go bridges)
 //
-// The raw Go bridges (__arclamp_fetch, __arclamp_abort_controller,
-// __arclamp_log) exist for the prelude; shaders should use the wrappers.
+// Here:
+//   - console.log/error/warn     → tagged LOG frames to the orchestrator
+//   - crypto.randomUUID(), atob/btoa, udp (below)
+//
+// The raw Go bridges (__arclamp_log, __arclamp_udp_*, and the ones the
+// platform uses) are not for shaders to call directly; use the wrappers.
 
 var console = {
 	log: function () {
@@ -35,116 +40,6 @@ var console = {
 		return __arclamp_log("[warn] " + a.join(" "));
 	}
 };
-
-// AbortController mirrors the browser primitive. The Go bridge allocates the
-// authoritative state (numeric key) and a shared `abort` function; the signal
-// object carries that key so every fetch can register against it. A signal
-// whose controller has aborted carries the mark and rejects new fetches
-// immediately, matching the browser's aborted-signal semantics.
-function AbortController() {
-	var go = __arclamp_abort_controller();
-	var self = this;
-	this.aborted = false;
-	this.signal = {
-		__arclamp_key: go.key,
-		get aborted() { return self.aborted; }
-	};
-	this.abort = function () {
-		if (self.aborted) return;
-		self.aborted = true;
-		go.abort();
-	};
-}
-
-// AbortSignal.timeout(ms): a signal that aborts (as if controller.abort())
-// after ms. The prelude carries the deadline on the signal; the Go bridge
-// turns it into a per-fetch cancel, so a timed-out fetch rejects its promise
-// with "Aborted" like an explicit abort.
-function AbortSignal() {}
-AbortSignal.timeout = function (ms) {
-	return {
-		__arclamp_timeout: ms,
-		aborted: false
-	};
-};
-AbortSignal.prototype.aborted = false;
-
-// fetch: wraps the Go bridge into a Response object. The bridge resolves with
-// { ok, status, body, headers }; the wrapper normalizes headers (case-
-// insensitive lookup), makes body access promise-based like a browser, and
-// pre-processes the request body the way a browser does:
-//   - a non-string body is JSON.stringify'd and tagged application/json
-//   - a non-empty string body defaults to text/plain;charset=UTF-8
-// An explicit Content-Type header always wins.
-function fetch(url, opts) {
-	opts = opts || {};
-	var hdrs = {};
-	if (opts.headers) {
-		if (typeof opts.headers === "string") {
-			try { hdrs = JSON.parse(opts.headers); } catch (e) { hdrs = {}; }
-		} else {
-			hdrs = opts.headers;
-		}
-	}
-	var signal = opts.signal || null;
-	var body = opts.body;
-	var hasCT = false, k;
-	for (k in hdrs) {
-		if (Object.prototype.hasOwnProperty.call(hdrs, k) && k.toLowerCase() === "content-type") {
-			hasCT = true;
-			break;
-		}
-	}
-	if (body !== undefined && body !== null) {
-		if (typeof body !== "string") {
-			body = JSON.stringify(body);
-			if (!hasCT) { hdrs["Content-Type"] = "application/json"; }
-		} else if (body !== "" && !hasCT) {
-			hdrs["Content-Type"] = "text/plain;charset=UTF-8";
-		}
-	} else {
-		body = "";
-	}
-	var bridgeOpts = { method: opts.method || "GET", headers: JSON.stringify(hdrs), body: body };
-	if (signal && (signal.__arclamp_key || signal.__arclamp_timeout)) {
-		// A signal already aborted rejects before the request starts (the
-		// controller.abort() case); AbortSignal.timeout() signals carry a
-		// deadline instead and never have __arclamp_key, so they are passed
-		// through for the bridge to arm a per-fetch cancel.
-		if (signal.aborted) {
-			return Promise.reject(new Error("The user aborted a request."));
-		}
-		bridgeOpts.signal = signal;
-	}
-	return __arclamp_fetch(url, bridgeOpts).then(function (r) {
-		return {
-			ok: r.ok,
-			status: r.status,
-			headers: makeHeaders(r.headers),
-			text: function () { return Promise.resolve(r.body); },
-			json: function () {
-				return Promise.resolve(JSON.parse(r.body));
-			}
-		};
-	});
-}
-
-// makeHeaders builds a case-insensitive headers map (lowercased keys).
-function makeHeaders(raw) {
-	var map = {};
-	if (raw) {
-		for (var k in raw) {
-			if (Object.prototype.hasOwnProperty.call(raw, k)) {
-				map[k.toLowerCase()] = raw[k];
-			}
-		}
-	}
-	return {
-		get: function (name) {
-			return map[String(name).toLowerCase()] || null;
-		}
-	};
-}
 
 // crypto: minimal Web Crypto surface for shaders (idempotency keys, request
 // IDs). Plain V8 has no crypto; the UUID is generated by a Go bridge

@@ -405,15 +405,48 @@ Timers follow the browser task model, not the microtask model:
 - A timer callback that throws is logged (`timer error: …`) without killing the shader —
   browser `window.onerror` semantics. Only a watchdog termination poisons the isolate.
 
-`fetch(url, opts)` supports the browser's `AbortController`: the prelude constructs a
-controller whose `signal` key is registered in Go; calling `controller.abort()` cancels
-every in-flight request registered on that signal (a `context` cancellation on the Go
-worker), rejecting their promises with `Aborted`. A signal already aborted rejects a new
-`fetch` immediately. `AbortSignal.timeout(ms)` arms a per-fetch deadline that rejects the
-same way, without touching any controller registration. There is also a 30 s backstop
-timeout so a dead connection never pins a worker forever — the browser has no such
-default, but a shader should attach a signal for explicit cancellation. Response headers are returned lowercased (string values) and
-exposed via `Response.headers.get(name)`; `Set-Cookie` is dropped (multi-value).
+`fetch` and the standard APIs around it are the sandbox's **web platform layer**
+(`internal/sandbox/web/`), implemented to their specifications and checked against the Web
+Platform Tests (`TestWPT`: the vendored WPT files for Streams, Encoding, DOM events and
+abort, and `DOMException`; every failure is listed with its reason in
+`testdata/wpt/expectations.json`, all of them APIs the sandbox doesn't have):
+
+- **Streams** (WHATWG Streams): `ReadableStream` (default and byte streams, BYOB readers,
+  `tee`, `pipeTo`/`pipeThrough`, async iteration, `from`), `WritableStream`,
+  `TransformStream`, their readers, writers and controllers, and the queuing strategies,
+  from the vendored web-streams-polyfill 4.3.0 (MIT) with two corrections where it lags the
+  standard (`web/streams-spec.js`).
+- **Encoding** (WHATWG Encoding): `TextEncoder`, `TextDecoder` for every encoding the
+  standard defines (decoded in Go by the standard's algorithms over its vendored index
+  tables, `encoding.go`), `TextEncoderStream`, `TextDecoderStream`.
+- **DOM / WebIDL**: `Event`, `CustomEvent`, `EventTarget`, `AbortController`, `AbortSignal`
+  (`abort`, `timeout`, `any`, `throwIfAborted`, `onabort`), `DOMException`.
+- **Fetch**: `fetch()` resolves as soon as the response headers arrive; `res.body` is a
+  byte `ReadableStream` (null for a null-body status or a `HEAD` request), and
+  `bodyUsed`/`arrayBuffer()`/`bytes()`/`text()`/`json()` follow the body mixin (a body
+  reads once). An aborted signal rejects `fetch` with its reason (an `AbortError`, a
+  `TimeoutError` from `AbortSignal.timeout`, or the reason given to `abort()`) and errors a
+  body still streaming with it; a network failure is a `TypeError`.
+
+The layer runs once when a sandbox's context is created, before any shader, and ships
+inside the sandbox binary with the Go bridges it calls, so the two can't drift apart. Go
+owns the I/O; the layer owns every promise and stream. A body's worker reads it into a
+64 KiB buffer and stops reading while that is full, so a shader that reads slowly slows
+the server down (TCP backpressure) instead of growing memory, and no byte is ever
+dropped; the body stream pulls from that buffer up to its 64 KiB high-water mark, so a
+small body moves into JS whether or not anything reads it. Bytes cross through a
+`SharedArrayBuffer`, the one buffer v8go lets Go write into, and Go wakes the layer
+(`__arclamp_body_wake`) when a body has new bytes, has ended or failed. Connecting and
+waiting for the headers time out after 30 s (a network error); the body has no deadline,
+and TCP keepalives notice a peer that has gone. A sandbox holds at most 64 open fetches
+(in flight, or with a body not yet read to its end or cancelled); more wait their turn, as
+a browser waits for a connection. Response headers are returned lowercased (string values)
+and exposed via `Response.headers.get(name)`; `Set-Cookie` is dropped (multi-value).
+
+Not yet standard: `fetch`'s request side (a non-string body is `JSON.stringify`'d as
+`application/json`, every method is uppercased, `headers` is a plain object or a JSON
+string; no `Request`, `Headers` or `Response` classes, `redirect`/`credentials`/`mode`
+options, or `blob()`/`formData()`/`clone()`).
 
 ### 5.4 Capping runaway shaders
 
@@ -484,13 +517,12 @@ to every shader script** — a single `SET_SCRIPT` compilation unit of
 
 - define shared helpers shaders can call (easing, colour maths, the `{ initial_time,
   lights }` convenience accessors from §7.4);
-- provide the **browser-shaped API**: `fetch(url, opts)` returning a `Response`-like object
-  (`ok`/`status`/`headers.get(name)`, and *Promise*-returning `text()`/`json()`),
-  `AbortController` (`signal` + `abort()`), `setTimeout`/`setInterval`/`clearTimeout`
-  (numeric ids, browser task semantics; extra args forwarded to the callback),
-  `crypto.randomUUID()` (Go bridge, RFC 4122 v4), `atob`/`btoa` (Go bridge,
-  base64), `AbortSignal.timeout(ms)` (per-fetch deadline that rejects like
-  `abort()`), and `console.log/error/warn`;
+- provide arclamp's own browser-flavored helpers: `crypto.randomUUID()` (Go bridge,
+  RFC 4122 v4), `atob`/`btoa` (Go bridge, base64), and `console.log/error/warn`. The
+  standard web APIs (`fetch`, Streams, `TextDecoder`, `AbortController`, ...) are not the
+  prelude's: the sandbox provides them itself (§5.3), as it does
+  `setTimeout`/`setInterval`/`clearTimeout` (numeric ids, browser task semantics; extra
+  args forwarded to the callback);
 - the `udp` wrapper around the UDP bridge (§5.7); like everything else in the
   prelude it is prepended to every shader, shadowable but not bypassable;
 - a second prepended file `prelude-url.js` (vendored WHATWG `URL` + `URLSearchParams`
@@ -571,11 +603,12 @@ Shaders may do network calls. So we must decide what we expose:
 
 | Capability | Exposed API |
 |---|---|
-| Networking | `fetch(url, opts)` → Promise<Response> with `signal` (Go bridge, 30 s backstop); `AbortController` for cancellation. Non-string bodies auto-`JSON.stringify` + `application/json`; method uppercased; `text/plain;charset=UTF-8` default for string bodies |
+| Networking | `fetch(url, opts)` → Promise<Response> with `signal` (resolves on the headers, 30 s to get them); `res.body` a byte `ReadableStream` (backpressured, no deadline); `AbortController` for cancellation (§5.3). Non-string request bodies auto-`JSON.stringify` + `application/json`; method uppercased; `text/plain;charset=UTF-8` default for string bodies |
+| Streams / text | WHATWG Streams (`ReadableStream`, `WritableStream`, `TransformStream`, ...), `TextEncoder`/`TextDecoder` (every WHATWG encoding) and their streams (§5.3) |
 | Timers | `setTimeout` / `setInterval` / `clearTimeout` (Go bridge; FIFO priority heap, per-timer microtask checkpoint, watchdog-covered) |
 | URLs / entropy | WHATWG `URL` + `URLSearchParams` (vendored `prelude-url.js`); `crypto.randomUUID()` (RFC 4122 v4) |
 | Base64 | `atob`/`btoa` (Go bridge, `encoding/base64`; throw on invalid input) |
-| Timeouts | `AbortSignal.timeout(ms)` — per-fetch deadline, rejects `Aborted` |
+| Timeouts | `AbortSignal.timeout(ms)`, `AbortSignal.any(signals)` — abort with a `TimeoutError` / the first reason (§5.3) |
 | Console | `console.log/error/warn` → JSON `LOG` frames to orchestrator (feeds `audit.log` + `/v1/scene/log`) |
 | Lights | only via the `update()` signature; no global mutation |
 | UDP sockets | `udp.bind/recv/send/close/stats` (§5.7) — raw datagrams, pulled by the shader; multicast join |
@@ -1116,9 +1149,10 @@ binary decode path end to end.
 - **Log aggregation:** the orchestrator merges every sandbox's `console.log` and stderr into
   one structured stream tagged with `shader_id`, so headless runs and restarts stay
   debuggable from one place.
-- **`fetch` bridge:** exposes method/url/headers/body/signal, plus `AbortController`
-  cancellation; a 30 s backstop timeout protects against dead connections (abort via the
-  controller for explicit cancellation); TLS verification is always on — there is no
+- **`fetch` bridge:** exposes method/url/headers/body, and aborting (the platform layer's
+  `AbortSignal`); the response body streams with backpressure (§5.3), connecting and the
+  headers time out after 30 s and TCP keepalives catch a dead connection mid-body (abort via
+  a signal for explicit cancellation); TLS verification is always on — there is no
   `insecure` flag unless explicitly configured. Response headers are lowercased string
   values; `Set-Cookie` is dropped.
 

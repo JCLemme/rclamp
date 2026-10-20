@@ -217,14 +217,14 @@ type udpBindOpts struct {
 func (r *Runner) udpBindCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) == 0 || !args[0].IsString() {
-		return nil, v8.NewTypeError(r.iso, "udp.bind: options JSON required")
+		return nil, r.typeError("udp.bind: options JSON required")
 	}
 	var opts udpBindOpts
 	if err := json.Unmarshal([]byte(args[0].String()), &opts); err != nil {
-		return nil, v8.NewTypeError(r.iso, "udp.bind: "+err.Error())
+		return nil, r.typeError("udp.bind: " + err.Error())
 	}
 	if opts.Port < 0 || opts.Port > 65535 {
-		return nil, v8.NewTypeError(r.iso, "udp.bind: port out of range")
+		return nil, r.typeError("udp.bind: port out of range")
 	}
 	host := opts.Host
 	if host == "" {
@@ -232,7 +232,7 @@ func (r *Runner) udpBindCallback(info *v8.FunctionCallbackInfo) (*v8.Value, erro
 	}
 	ip := net.ParseIP(host)
 	if ip == nil {
-		return nil, v8.NewTypeError(r.iso, "udp.bind: invalid host: "+host)
+		return nil, r.typeError("udp.bind: invalid host: " + host)
 	}
 	q := opts.Queue
 	if q == 0 {
@@ -248,7 +248,7 @@ func (r *Runner) udpBindCallback(info *v8.FunctionCallbackInfo) (*v8.Value, erro
 	for _, g := range opts.Multicast {
 		gi := net.ParseIP(g)
 		if gi == nil {
-			return nil, v8.NewTypeError(r.iso, "udp.bind: invalid multicast group: "+g)
+			return nil, r.typeError("udp.bind: invalid multicast group: " + g)
 		}
 		groupIPs = append(groupIPs, gi)
 	}
@@ -314,11 +314,11 @@ func (r *Runner) udpBindCallback(info *v8.FunctionCallbackInfo) (*v8.Value, erro
 func (r *Runner) udpRecvCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) == 0 || !args[0].IsNumber() {
-		return nil, v8.NewTypeError(r.iso, "udp.recv: socket key required")
+		return nil, r.typeError("udp.recv: socket key required")
 	}
 	s := r.udpSockets[args[0].Integer()]
 	if s == nil {
-		return nil, v8.NewTypeError(r.iso, "udp.recv: socket closed")
+		return nil, r.typeError("udp.recv: socket closed")
 	}
 	if pkt, ok := s.ring.pop(); ok {
 		b, _ := json.Marshal(map[string]any{
@@ -329,7 +329,7 @@ func (r *Runner) udpRecvCallback(info *v8.FunctionCallbackInfo) (*v8.Value, erro
 		return v8.JSONParse(r.ctx, string(b))
 	}
 	if msg := s.getErr(); msg != "" {
-		return nil, v8.NewTypeError(r.iso, "udp socket error: "+msg)
+		return nil, r.typeError("udp socket error: " + msg)
 	}
 	return v8.JSONParse(r.ctx, "null")
 }
@@ -342,23 +342,23 @@ func (r *Runner) udpRecvCallback(info *v8.FunctionCallbackInfo) (*v8.Value, erro
 func (r *Runner) udpSendCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) < 4 || !args[1].IsString() || !args[2].IsNumber() || !args[3].IsString() {
-		return nil, v8.NewTypeError(r.iso, "udp.send: socket key, host, port, data required")
+		return nil, r.typeError("udp.send: socket key, host, port, data required")
 	}
 	s := r.udpSockets[args[0].Integer()]
 	if s == nil {
-		return nil, v8.NewTypeError(r.iso, "udp.send: socket closed")
+		return nil, r.typeError("udp.send: socket closed")
 	}
 	ip := net.ParseIP(args[1].String())
 	if ip == nil {
-		return nil, v8.NewTypeError(r.iso, "udp.send: invalid host: "+args[1].String())
+		return nil, r.typeError("udp.send: invalid host: " + args[1].String())
 	}
 	port := int(args[2].Integer())
 	if port < 1 || port > 65535 {
-		return nil, v8.NewTypeError(r.iso, "udp.send: port out of range")
+		return nil, r.typeError("udp.send: port out of range")
 	}
 	data, err := latin1Bytes(args[3].String())
 	if err != nil {
-		return nil, v8.NewTypeError(r.iso, "udp.send: "+err.Error())
+		return nil, r.typeError("udp.send: " + err.Error())
 	}
 	if _, err := s.conn.WriteToUDP(data, &net.UDPAddr{IP: ip, Port: port}); err != nil {
 		return nil, err
@@ -387,11 +387,11 @@ func (r *Runner) udpCloseCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 func (r *Runner) udpStatsCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) == 0 || !args[0].IsNumber() {
-		return nil, v8.NewTypeError(r.iso, "udp.stats: socket key required")
+		return nil, r.typeError("udp.stats: socket key required")
 	}
 	s := r.udpSockets[args[0].Integer()]
 	if s == nil {
-		return nil, v8.NewTypeError(r.iso, "udp.stats: socket closed")
+		return nil, r.typeError("udp.stats: socket closed")
 	}
 	recv, dropped, queued := s.ring.stats()
 	b, _ := json.Marshal(map[string]any{"recv": recv, "dropped": dropped, "queued": queued})

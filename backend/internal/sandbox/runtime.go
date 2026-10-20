@@ -40,9 +40,9 @@ const (
 	// watchdog would otherwise not cover: a shader whose prelude+setup loops
 	// forever must be terminated and respawned like any other hang.
 	SetupDeadline = 100 * time.Millisecond
-	// FetchTimeout is the backstop for fetch() once an AbortController signal
-	// is no longer attached (setTimeout-style long polls are the intended
-	// pattern, but a dead connection must not pin a worker forever).
+	// FetchTimeout bounds connecting and waiting for a fetch's response
+	// headers. A body has no deadline: it streams for as long as the shader
+	// reads it, and TCP keepalives notice a peer that has gone (fetchClient).
 	FetchTimeout = 30 * time.Second
 	HeartbeatEvery = time.Second
 	// EvalDeadline bounds one EVAL (POST /v1/shader/{id}/eval). Same budget
@@ -85,6 +85,12 @@ type Runner struct {
 	// passHook, when set (tests only), runs on the V8 thread at the end of
 	// every Run pass, after releaseRetired.
 	passHook func()
+	// jsDeadline, when set (tests only), is the watchdog's deadline for every
+	// run of JS, in place of SetupDeadline, UpdateDeadline and EvalDeadline.
+	jsDeadline time.Duration
+	// typeErrorCtor is the context's own TypeError, fetched before any shader
+	// runs: bridges throw errors made with it (typeError).
+	typeErrorCtor *v8.Function
 
 	layoutMu sync.RWMutex
 	layout   *state.Layout
@@ -117,18 +123,19 @@ type Runner struct {
 	// out of the heap meanwhile, so clearTimer finds it here instead.
 	firing *timerEntry
 
-	pending   map[int64]*v8.PromiseResolver // fetch resolvers by fetch id
-	fetchSeq  atomic.Int64
-	ctrlSeq   atomic.Int64
-	// ctrlAbort maps an AbortController key to the cancel funcs of its active
-	// fetches; fetchCtrl is the reverse (fetch id → controller key) so
-	// resolveFetch can deregister. Both live only on the V8 thread.
-	ctrlAbort map[int64]map[int64]context.CancelFunc
-	fetchCtrl map[int64]int64
-	// inflight holds the cancel func of every unsettled fetch, so a script
-	// reload can cancel the old script's requests. V8 thread only.
+	pending  map[int64]*v8.PromiseResolver // fetch resolvers by fetch id
+	fetchSeq atomic.Int64
+	// queued holds fetches waiting for one of maxOpenFetches to finish.
+	queued []*fetchJob
+	// inflight holds the cancel func of every open fetch (in flight, or with
+	// a body the shader hasn't finished), so a script reload can cancel the
+	// old script's requests. V8 thread only.
 	inflight map[int64]context.CancelFunc
-	abortFn  *v8.Function // shared `abort` method bound onto every controller
+	// bodies maps fetch id → its response body (body.go), from the fetch
+	// until the shader reads it to the end or cancels it (V8 thread only).
+	// bodyWake carries wakes from the fetch workers.
+	bodies   map[int64]*fetchBody
+	bodyWake chan *fetchBody
 
 	// udpSockets maps socket key -> live socket. Owned by the V8 thread
 	// (bind/recv/send/close/closeAllUDP); the per-socket reader goroutine
@@ -199,10 +206,11 @@ func (h *timerHeap) Pop() any {
 	return e
 }
 
+// fetchResult is a fetch's response headers, or its failure before them. The
+// body follows separately (r.bodies).
 type fetchResult struct {
 	id      int64
 	status  int
-	body    string
 	headers map[string]string
 	errMsg  string
 	aborted bool
@@ -221,9 +229,9 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		timers:     timerHeap{},
 		timerIdx:   map[int64]*timerEntry{},
 		pending:    map[int64]*v8.PromiseResolver{},
-		ctrlAbort:  map[int64]map[int64]context.CancelFunc{},
-		fetchCtrl:  map[int64]int64{},
 		inflight:   map[int64]context.CancelFunc{},
+		bodies:     map[int64]*fetchBody{},
+		bodyWake:   make(chan *fetchBody, 2*maxOpenFetches),
 		udpSockets: map[int64]*udpSocket{},
 		startTime:  time.Now(),
 		watchStop:  make(chan struct{}),
@@ -242,11 +250,14 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 	r.bindGlobals(global)
 	r.ctx = v8.NewContext(r.iso, global)
 	r.global = r.ctx.Global()
-
-	// One shared `abort` function attached to every AbortController object.
-	// It reads the controller key off `this`, so no per-controller closure or
-	// handle is created (and none leaks when controllers are GC'd).
-	r.abortFn = r.bridge(r.abortCallback).GetFunction(r.ctx)
+	if tv, err := r.global.Get("TypeError"); err == nil && tv.IsFunction() {
+		r.typeErrorCtor, _ = tv.AsFunction()
+	}
+	if err := r.loadWeb(); err != nil {
+		r.ctx.Close()
+		r.iso.Dispose()
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -266,6 +277,28 @@ func (r *Runner) bridge(cb func(*v8.FunctionCallbackInfo) (*v8.Value, error)) *v
 	})
 }
 
+// typeError is a TypeError for a bridge to throw, made by the context's own
+// TypeError constructor: v8.NewTypeError makes one in v8go's internal
+// context, which `e instanceof TypeError` in the shader rejects.
+func (r *Runner) typeError(msg string) *v8.Exception {
+	if r.typeErrorCtor != nil {
+		m, _ := v8.NewValue(r.iso, msg)
+		r.retire(m)
+		if obj, err := r.typeErrorCtor.NewInstance(m); err == nil {
+			return &v8.Exception{Value: obj.Value}
+		}
+	}
+	return v8.NewTypeError(r.iso, msg)
+}
+
+// limit is the watchdog deadline for a run of JS whose usual deadline is d.
+func (r *Runner) limit(d time.Duration) time.Duration {
+	if r.jsDeadline > 0 {
+		return r.jsDeadline
+	}
+	return d
+}
+
 // plain adapts a callback that can't throw to bridge's signature.
 func plain(cb func(*v8.FunctionCallbackInfo) *v8.Value) func(*v8.FunctionCallbackInfo) (*v8.Value, error) {
 	return func(info *v8.FunctionCallbackInfo) (*v8.Value, error) { return cb(info), nil }
@@ -276,7 +309,9 @@ func plain(cb func(*v8.FunctionCallbackInfo) *v8.Value) func(*v8.FunctionCallbac
 // v8go's wrapper twice.
 func (r *Runner) retire(vs ...*v8.Value) {
 	for _, v := range vs {
-		if v != nil {
+		// v8go's null and undefined are one shared handle per isolate:
+		// releasing them would break every later use.
+		if v != nil && v != v8.Null(r.iso) && v != v8.Undefined(r.iso) {
 			r.retired = append(r.retired, v)
 		}
 	}
@@ -327,6 +362,7 @@ func (r *Runner) Run() error {
 	// the fds on process exit regardless, but the SOCKETS report keeps the
 	// orchestrator's cached `ports` honest during graceful teardown.
 	defer r.closeAllUDP()
+	defer r.closeAllFetches()
 
 	if err := r.writeOut(codec.TypeHello, codec.HelloPayload()); err != nil {
 		return err
@@ -379,6 +415,8 @@ func (r *Runner) Run() error {
 			r.runEval(ev)
 		default:
 		}
+		// Every pass, like the timers: bodies stream between beats.
+		r.deliverWakes()
 
 		now := time.Now()
 		// Unconditional, every loop pass: timers fire on the loop's own ~1 ms
@@ -497,7 +535,7 @@ func (r *Runner) applyScript(raw []byte) {
 	// Top-level setup is watchdog-covered too: a shader that hangs in
 	// prelude+setup gets terminated instead of wedging the process.
 	r.tickRunning.Store(true)
-	r.tickDeadline.Store(time.Now().Add(SetupDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(SetupDeadline)).UnixNano())
 	res, err := us.Run(r.ctx)
 	r.tickRunning.Store(false)
 	r.retire(res)
@@ -673,7 +711,7 @@ func (r *Runner) tick(now time.Time) {
 	defer initVal.Release()
 
 	r.tickRunning.Store(true)
-	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(UpdateDeadline)).UnixNano())
 	resVal, err := r.updateFn.Call(r.global, prevVal, curVal, initVal)
 	r.tickRunning.Store(false)
 	if err != nil {
@@ -818,7 +856,7 @@ func (r *Runner) drainMicrotasks(settle func()) {
 	if r.poisoned() {
 		return // no more JS on a poisoned isolate
 	}
-	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(UpdateDeadline)).UnixNano())
 	r.tickRunning.Store(true)
 	if settle != nil {
 		settle()
@@ -851,7 +889,7 @@ type evalReq struct {
 // keeps running. Only a watchdog/heap termination kills the process.
 func (r *Runner) runEval(ev evalReq) {
 	r.tickRunning.Store(true)
-	r.tickDeadline.Store(time.Now().Add(EvalDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(EvalDeadline)).UnixNano())
 	val, err := r.ctx.RunScript(ev.code, "eval.js")
 	r.tickRunning.Store(false)
 	if err != nil {
@@ -925,7 +963,7 @@ func (r *Runner) runDueTimers(now time.Time) {
 			continue
 		}
 		r.tickRunning.Store(true)
-		r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+		r.tickDeadline.Store(time.Now().Add(r.limit(UpdateDeadline)).UnixNano())
 		var argptr []v8.Valuer
 		if len(top.args) > 0 {
 			argptr = make([]v8.Valuer, len(top.args))
@@ -999,43 +1037,47 @@ func (r *Runner) dropAsync() {
 		r.retire(res.Value)
 		delete(r.pending, id)
 	}
+	r.closeAllFetches()
+}
+
+// closeAllFetches cancels every open fetch and closes its body: on a reload
+// (dropAsync), and at Run teardown so a graceful stop closes the connections
+// as it does the sockets. Touches no V8 state.
+func (r *Runner) closeAllFetches() {
 	for _, cancel := range r.inflight {
 		cancel()
 	}
+	for _, b := range r.bodies {
+		b.close()
+	}
 	clear(r.inflight)
-	clear(r.ctrlAbort)
-	clear(r.fetchCtrl)
+	clear(r.bodies)
+	r.queued = nil
 }
 
 // --- fetch bridge ---
 
-// resolveFetch settles the promise for a completed/aborted/failed fetch on the
-// V8 thread, exactly like the abandoned-era promise criterion: a promise must
-// only ever be settled once, here, by the loop that owns the resolver.
+// resolveFetch settles the promise for a fetch whose headers arrived, or that
+// failed before they did, on the V8 thread, exactly like the abandoned-era
+// promise criterion: a promise must only ever be settled once, here, by the
+// loop that owns the resolver. A fetch that resolves stays open (and
+// abortable) until its body is done; see freeBody.
 func (r *Runner) resolveFetch(fr fetchResult) {
-	// Deregister the fetch from its controller's cancel set regardless of
-	// outcome, so a signal that is never aborted leaves no residue and a late
-	// abort() does not touch a settled fetch.
-	if key, ok := r.fetchCtrl[fr.id]; ok {
-		if m, ok := r.ctrlAbort[key]; ok {
-			delete(m, fr.id)
-			if len(m) == 0 {
-				delete(r.ctrlAbort, key)
-			}
-		}
-		delete(r.fetchCtrl, fr.id)
-	}
-	delete(r.inflight, fr.id)
 	res := r.pending[fr.id]
 	delete(r.pending, fr.id)
 	if res == nil {
 		return // dropped by a script reload
 	}
 	// The resolver and the response are settled here and needed no longer;
-	// held, they'd pin every response body until the process exits. The
-	// promise's own handle was retired when fetch() returned it.
+	// held, they'd pin every response until the process exits. The promise's
+	// own handle was retired when fetch() returned it.
 	r.retire(res.Value)
 	if fr.errMsg != "" {
+		if b := r.bodies[fr.id]; b != nil {
+			r.freeBody(b)
+		} else {
+			r.finishFetch(fr.id)
+		}
 		msg := fr.errMsg
 		if fr.aborted {
 			msg = "Aborted"
@@ -1048,7 +1090,7 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 	body, _ := json.Marshal(map[string]any{
 		"status":  fr.status,
 		"ok":      fr.status >= 200 && fr.status < 300,
-		"body":    fr.body,
+		"body":    fr.id, // streams on: the prelude reads it by id
 		"headers": fr.headers,
 	})
 	obj, err := v8.JSONParse(r.ctx, string(body))
@@ -1060,112 +1102,98 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 	r.drainMicrotasks(nil)
 }
 
-// fetchCallback starts an HTTP request on a worker and returns a promise;
-// the result resolves on the V8 thread through fetchCh.
+// fetchJob is one fetch() call's request, from the call until a worker starts
+// it: right away, or once an open fetch finishes if maxOpenFetches are open.
+type fetchJob struct {
+	id      int64
+	method  string
+	url     string
+	headers map[string]string
+	body    string
+}
+
+// fetchCallback implements __arclamp_fetch(url, {method, headers, body}) and
+// returns { id, response }: response is a promise that resolves, on the V8
+// thread through fetchCh, once the response headers arrive ({ status, ok,
+// headers }) and rejects with the failure's message if they never do. The body
+// then streams into r.bodies[id] (body.go). The platform's fetch()
+// (web/fetch.js) owns everything the standard defines on top: the Response,
+// its body stream, and aborting (through __arclamp_fetch_abort).
 func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	ctx := info.Context()
 	args := info.Args()
 	if len(args) == 0 || !args[0].IsString() {
-		return r.rejectWithError(ctx, "fetch: url argument required"), nil
+		return nil, r.typeError("fetch: url argument required")
 	}
-	res, err := v8.NewPromiseResolver(ctx)
-	if err != nil {
-		return nil, nil
-	}
-	url := args[0].String()
-	method := "GET"
-	var body string
-	var headerMap map[string]string
-	var signalKey int64
-	var timeoutMS int64
+	job := &fetchJob{url: args[0].String(), method: "GET"}
 	if len(args) > 1 && args[1].IsObject() {
 		o := r.object(args[1])
 		if mv := r.get(o, "method"); mv != nil && !mv.IsUndefined() {
-			method = strings.ToUpper(mv.String())
+			job.method = strings.ToUpper(mv.String())
 		}
 		if bv := r.get(o, "body"); bv != nil && !bv.IsUndefined() {
-			body = bv.String()
+			job.body = bv.String()
 		}
 		if hv := r.get(o, "headers"); hv != nil && !hv.IsUndefined() {
 			if hv.IsObject() {
 				// Direct __arclamp_fetch callers may pass a headers object.
 				if j, err := v8.JSONStringify(ctx, hv); err == nil {
-					_ = json.Unmarshal([]byte(j), &headerMap)
+					_ = json.Unmarshal([]byte(j), &job.headers)
 				}
 			} else if hv.IsString() {
-				// The prelude fetch() forwards headers as a JSON string.
-				_ = json.Unmarshal([]byte(hv.String()), &headerMap)
-			}
-		}
-		if sv := r.get(o, "signal"); sv != nil && sv.IsObject() {
-			// The prelude's AbortController.signal carries a numeric key; an
-			// AbortSignal.timeout() signal carries a numeric deadline instead.
-			so := r.object(sv)
-			if kv := r.get(so, "__arclamp_key"); kv != nil && kv.IsNumber() {
-				signalKey = kv.Integer()
-			} else if dv := r.get(so, "__arclamp_timeout"); dv != nil && dv.IsNumber() {
-				timeoutMS = dv.Integer()
+				// The platform's fetch() forwards headers as a JSON string.
+				_ = json.Unmarshal([]byte(hv.String()), &job.headers)
 			}
 		}
 	}
-	id := r.fetchSeq.Add(1)
-	r.pending[id] = res
-	// Every fetch can be cancelled: by its AbortController, its
-	// AbortSignal.timeout(), or a script reload (dropAsync).
+	res, err := v8.NewPromiseResolver(ctx)
+	if err != nil {
+		return nil, err
+	}
+	job.id = r.fetchSeq.Add(1)
+	r.pending[job.id] = res
+	if len(r.inflight) < maxOpenFetches {
+		r.startFetch(job)
+	} else {
+		r.queued = append(r.queued, job) // as a browser waits for a connection
+	}
+	obj, err := v8.JSONParse(r.ctx, fmt.Sprintf(`{"id":%d}`, job.id))
+	if err != nil {
+		return nil, err
+	}
+	promise := res.GetPromise()
+	r.retire(promise.Value)
+	_ = r.object(obj).Set("response", promise)
+	return obj, nil
+}
+
+// startFetch starts job on a worker: its promise resolves on the headers, and
+// the body then streams into r.bodies[job.id].
+func (r *Runner) startFetch(job *fetchJob) {
 	fetchCtx, cancel := context.WithCancel(context.Background())
-	r.inflight[id] = cancel
-	if signalKey != 0 {
-		m, ok := r.ctrlAbort[signalKey]
-		if !ok {
-			m = map[int64]context.CancelFunc{}
-			r.ctrlAbort[signalKey] = m
-		}
-		m[id] = cancel
-		r.fetchCtrl[id] = signalKey
-	} else if timeoutMS > 0 {
-		// AbortSignal.timeout(): a per-fetch deadline that cancels the same
-		// context, so a timeout reads exactly like abort() (promise rejects
-		// "Aborted"). The controller registration stays untouched, so
-		// resolveFetch's deregistration cleans it up.
-		go func(ms int64) {
-			t := time.NewTimer(time.Duration(ms) * time.Millisecond)
-			defer t.Stop()
-			select {
-			case <-t.C:
-				cancel()
-			case <-fetchCtx.Done(): // finished, aborted or dropped first
-			}
-		}(timeoutMS)
-	}
-	client := &http.Client{Timeout: FetchTimeout}
-	go func(id int64) {
+	r.inflight[job.id] = cancel
+	b := newFetchBody(job.id)
+	r.bodies[job.id] = b
+	go func() {
 		defer cancel() // release the context once the worker is done
-		req, err := http.NewRequestWithContext(fetchCtx, method, url, strings.NewReader(body))
-		fr := fetchResult{id: id}
+		fr := fetchResult{id: job.id}
+		req, err := http.NewRequestWithContext(fetchCtx, job.method, job.url, strings.NewReader(job.body))
 		if err != nil {
 			fr.errMsg = err.Error()
-			r.fetchCh <- fr
+			r.sendFetchResult(fr)
 			return
 		}
-		for k, v := range headerMap {
+		for k, v := range job.headers {
 			req.Header.Set(k, v)
 		}
-		resp, err := client.Do(req)
+		resp, err := fetchClient.Do(req)
 		if err != nil {
 			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
-			r.fetchCh <- fr
+			r.sendFetchResult(fr)
 			return
 		}
 		defer resp.Body.Close()
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			// A body that fails partway is a failed fetch, not a short one.
-			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
-			r.fetchCh <- fr
-			return
-		}
 		fr.status = resp.StatusCode
-		fr.body = string(b)
 		hdrs := make(map[string]string, len(resp.Header))
 		for k, vs := range resp.Header {
 			if strings.EqualFold(k, "Set-Cookie") {
@@ -1176,15 +1204,51 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 			}
 		}
 		fr.headers = hdrs
-		r.fetchCh <- fr
-	}(id)
-	return res.GetPromise().Value, nil
+		r.sendFetchResult(fr) // the promise resolves on the headers
+		r.pump(fetchCtx, b, resp.Body)
+	}()
+}
+
+// sendFetchResult hands a worker's result to the Run loop, or drops it if Run
+// has returned.
+func (r *Runner) sendFetchResult(fr fetchResult) {
+	select {
+	case r.fetchCh <- fr:
+	case <-r.watchStop:
+	}
+}
+
+// fetchAbortCallback implements __arclamp_fetch_abort(id): the fetch's signal
+// has aborted it, and the platform has already rejected its promise or
+// errored its body. This lets the request, the body and the promise go.
+func (r *Runner) fetchAbortCallback(info *v8.FunctionCallbackInfo) *v8.Value {
+	args := info.Args()
+	if len(args) == 0 || !args[0].IsNumber() {
+		return nil
+	}
+	id := args[0].Integer()
+	if res := r.pending[id]; res != nil {
+		delete(r.pending, id)
+		r.retire(res.Value)
+	}
+	for i, job := range r.queued {
+		if job.id == id {
+			r.queued = append(r.queued[:i], r.queued[i+1:]...)
+			return nil
+		}
+	}
+	if b := r.bodies[id]; b != nil {
+		r.freeBody(b)
+	} else {
+		r.finishFetch(id)
+	}
+	return nil
 }
 
 // fetchError is what a fetch rejects with when its request or its body fails:
 // "Aborted" once its context is cancelled (abort(), AbortSignal.timeout(), a
-// reload), "fetch timeout" when the FetchTimeout backstop expires, else the
-// error itself.
+// reload), "fetch timeout" when connecting or the headers take longer than
+// FetchTimeout, else the error itself.
 func fetchError(ctx context.Context, err error) (msg string, aborted bool) {
 	var ne net.Error
 	switch {
@@ -1197,57 +1261,17 @@ func fetchError(ctx context.Context, err error) (msg string, aborted bool) {
 	}
 }
 
-// rejectWithError settles a fresh-created promise with an error immediately,
-// then drains the microtask queue so the handler runs. Used for argument
-// errors that never reach a worker; there is no fetch id to deregister.
-func (r *Runner) rejectWithError(ctx *v8.Context, msg string) *v8.Value {
-	res, _ := v8.NewPromiseResolver(ctx)
-	errVal, _ := v8.NewValue(ctx.Isolate(), msg)
-	r.retire(res.Value, errVal)
-	res.Reject(errVal)
-	r.ctx.PerformMicrotaskCheckpoint()
-	return res.GetPromise().Value
-}
-
-// abortControllerCallback creates the Go half of an AbortController: a plain
-// object `{key: N, abort: <shared fn>}`. The prelude wraps it with
-// signal/abort semantics.
-func (r *Runner) abortControllerCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
-	key := r.ctrlSeq.Add(1)
-	obj, err := v8.JSONParse(r.ctx, fmt.Sprintf(`{"key":%d}`, key))
-	if err != nil {
-		return nil, nil
-	}
-	if r.abortFn != nil {
-		_ = r.object(obj).Set("abort", r.abortFn)
-	}
-	return obj, nil
-}
-
-// abortCallback is the shared `AbortController.abort()` method. Called as
-// controller.abort(), so the receiver carries the key; it cancels every
-// in-flight fetch attached to the controller and drops the registration so a
-// later fetch with the same signal is rejected by the prelude's aborted flag.
-func (r *Runner) abortCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
-	keyVal := r.get(info.This(), "key")
-	if keyVal == nil || !keyVal.IsNumber() {
-		return nil, nil
-	}
-	if m, ok := r.ctrlAbort[keyVal.Integer()]; ok {
-		for _, cancel := range m {
-			cancel()
-		}
-		delete(r.ctrlAbort, keyVal.Integer())
-	}
-	return nil, nil
-}
-
 // --- global bindings ---
 
 func (r *Runner) bindGlobals(global *v8.ObjectTemplate) {
 	iso := r.iso
 
 	global.Set("__arclamp_fetch", r.bridge(r.fetchCallback), v8.ReadOnly)
+	global.Set("__arclamp_body_read", r.bridge(r.bodyReadCallback), v8.ReadOnly)
+	global.Set("__arclamp_body_cancel", r.bridge(plain(r.bodyCancelCallback)), v8.ReadOnly)
+	global.Set("__arclamp_fetch_abort", r.bridge(plain(r.fetchAbortCallback)), v8.ReadOnly)
+	global.Set("__arclamp_encoding_name", r.bridge(r.encodingNameCallback), v8.ReadOnly)
+	global.Set("__arclamp_text_decode", r.bridge(r.textDecodeCallback), v8.ReadOnly)
 	global.Set("__arclamp_log", r.bridge(plain(r.logCallback)), v8.ReadOnly)
 	global.Set("__arclamp_random_uuid", r.bridge(plain(r.randomUUIDCallback)), v8.ReadOnly)
 	global.Set("__arclamp_atob", r.bridge(plain(r.atobCallback)), v8.ReadOnly)
@@ -1257,7 +1281,6 @@ func (r *Runner) bindGlobals(global *v8.ObjectTemplate) {
 	global.Set("__arclamp_udp_send", r.bridge(r.udpSendCallback), v8.ReadOnly)
 	global.Set("__arclamp_udp_close", r.bridge(plain(r.udpCloseCallback)), v8.ReadOnly)
 	global.Set("__arclamp_udp_stats", r.bridge(r.udpStatsCallback), v8.ReadOnly)
-	global.Set("__arclamp_abort_controller", r.bridge(r.abortControllerCallback), v8.ReadOnly)
 	// Not bridge(): a timer keeps its callback and extra args, so
 	// timerCallback retires the rest by hand.
 	global.Set("setTimeout", v8.NewFunctionTemplateWithError(iso, r.setTimeoutCallback), v8.ReadOnly)
@@ -1322,11 +1345,11 @@ func (r *Runner) atobCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 func (r *Runner) btoaCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) == 0 || !args[0].IsString() {
-		return nil, v8.NewTypeError(r.iso, "btoa: string argument required")
+		return nil, r.typeError("btoa: string argument required")
 	}
 	b, err := latin1Bytes(args[0].String())
 	if err != nil {
-		return nil, v8.NewTypeError(r.iso, "btoa: "+err.Error())
+		return nil, r.typeError("btoa: " + err.Error())
 	}
 	val, _ := v8.NewValue(r.iso, base64.StdEncoding.EncodeToString(b))
 	return val, nil
@@ -1342,7 +1365,7 @@ func (r *Runner) timerCallback(info *v8.FunctionCallbackInfo, interval bool) (*v
 	args := info.Args()
 	if len(args) < 2 || !args[0].IsFunction() {
 		r.retireCall(info)
-		e := v8.NewTypeError(r.iso, "callback must be a function")
+		e := r.typeError("callback must be a function")
 		r.retire(e.Value)
 		return nil, e
 	}
