@@ -85,6 +85,9 @@ type Runner struct {
 	// passHook, when set (tests only), runs on the V8 thread at the end of
 	// every Run pass, after releaseRetired.
 	passHook func()
+	// typeErrorCtor is the context's own TypeError, fetched before any shader
+	// runs: bridges throw errors made with it (typeError).
+	typeErrorCtor *v8.Function
 
 	layoutMu sync.RWMutex
 	layout   *state.Layout
@@ -253,6 +256,9 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 	r.bindGlobals(global)
 	r.ctx = v8.NewContext(r.iso, global)
 	r.global = r.ctx.Global()
+	if tv, err := r.global.Get("TypeError"); err == nil && tv.IsFunction() {
+		r.typeErrorCtor, _ = tv.AsFunction()
+	}
 
 	// One shared `abort` function attached to every AbortController object.
 	// It reads the controller key off `this`, so no per-controller closure or
@@ -275,6 +281,20 @@ func (r *Runner) bridge(cb func(*v8.FunctionCallbackInfo) (*v8.Value, error)) *v
 		}
 		return v, err
 	})
+}
+
+// typeError is a TypeError for a bridge to throw, made by the context's own
+// TypeError constructor: v8.NewTypeError makes one in v8go's internal
+// context, which `e instanceof TypeError` in the shader rejects.
+func (r *Runner) typeError(msg string) *v8.Exception {
+	if r.typeErrorCtor != nil {
+		m, _ := v8.NewValue(r.iso, msg)
+		r.retire(m)
+		if obj, err := r.typeErrorCtor.NewInstance(m); err == nil {
+			return &v8.Exception{Value: obj.Value}
+		}
+	}
+	return v8.NewTypeError(r.iso, msg)
 }
 
 // plain adapts a callback that can't throw to bridge's signature.
@@ -1349,11 +1369,11 @@ func (r *Runner) atobCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 func (r *Runner) btoaCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) == 0 || !args[0].IsString() {
-		return nil, v8.NewTypeError(r.iso, "btoa: string argument required")
+		return nil, r.typeError("btoa: string argument required")
 	}
 	b, err := latin1Bytes(args[0].String())
 	if err != nil {
-		return nil, v8.NewTypeError(r.iso, "btoa: "+err.Error())
+		return nil, r.typeError("btoa: " + err.Error())
 	}
 	val, _ := v8.NewValue(r.iso, base64.StdEncoding.EncodeToString(b))
 	return val, nil
@@ -1369,7 +1389,7 @@ func (r *Runner) timerCallback(info *v8.FunctionCallbackInfo, interval bool) (*v
 	args := info.Args()
 	if len(args) < 2 || !args[0].IsFunction() {
 		r.retireCall(info)
-		e := v8.NewTypeError(r.iso, "callback must be a function")
+		e := r.typeError("callback must be a function")
 		r.retire(e.Value)
 		return nil, e
 	}

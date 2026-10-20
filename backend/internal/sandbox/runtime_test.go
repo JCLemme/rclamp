@@ -754,6 +754,24 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	waitLog(t, br, logs, "B64_INVALID:throw", 3*time.Second)
 }
 
+// TestBridgeErrorsAreTypeErrors pins what a Go bridge throws as a TypeError of
+// the shader's own context: e instanceof TypeError holds, as it does for one
+// the shader throws itself. v8go makes its TypeErrors in another context.
+func TestBridgeErrorsAreTypeErrors(t *testing.T) {
+	script := readRealPrelude(t) + `
+try { btoa('\u0100'); } catch (e) { console.log('BTOA:' + (e instanceof TypeError) + ' ' + e.name); }
+var sock = udp.bind({ host: '127.0.0.1', port: 0 });
+try { sock.send('not a host', 9, 'x'); } catch (e) { console.log('UDP:' + (e instanceof TypeError)); }
+sock.close();
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	commit()
+	waitLog(t, br, logs, "BTOA:true TypeError", 3*time.Second)
+	waitLog(t, br, logs, "UDP:true", 3*time.Second)
+}
+
 // TestTimerExtraArgs pins setTimeout forwarding extra args to the callback
 // (browser semantics).
 func TestTimerExtraArgs(t *testing.T) {

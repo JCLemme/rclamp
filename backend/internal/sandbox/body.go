@@ -231,7 +231,7 @@ func (r *Runner) finishFetch(id int64) {
 func (r *Runner) bodyReadCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) < 2 || !args[0].IsNumber() || !args[1].IsSharedArrayBuffer() {
-		return nil, v8.NewTypeError(r.iso, "body read: body id and SharedArrayBuffer required")
+		return nil, r.typeError("body read: body id and SharedArrayBuffer required")
 	}
 	b := r.bodies[args[0].Integer()]
 	if b == nil {
@@ -239,7 +239,7 @@ func (r *Runner) bodyReadCallback(info *v8.FunctionCallbackInfo) (*v8.Value, err
 	}
 	dst, release, err := args[1].SharedArrayBufferGetContents()
 	if err != nil {
-		return nil, v8.NewTypeError(r.iso, "body read: "+err.Error())
+		return nil, r.typeError("body read: " + err.Error())
 	}
 	defer release()
 	b.mu.Lock()
@@ -255,7 +255,7 @@ func (r *Runner) bodyReadCallback(info *v8.FunctionCallbackInfo) (*v8.Value, err
 	switch {
 	case failed != "":
 		r.freeBody(b)
-		return nil, v8.NewTypeError(r.iso, failed)
+		return nil, r.typeError(failed)
 	case n > 0:
 		return v8.NewValue(r.iso, int32(n))
 	case end:
@@ -284,16 +284,16 @@ func (r *Runner) bodyCancelCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 func (r *Runner) utf8DecodeCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
 	if len(args) < 2 || !args[0].IsSharedArrayBuffer() || !args[1].IsNumber() {
-		return nil, v8.NewTypeError(r.iso, "utf8 decode: SharedArrayBuffer and length required")
+		return nil, r.typeError("utf8 decode: SharedArrayBuffer and length required")
 	}
 	src, release, err := args[0].SharedArrayBufferGetContents()
 	if err != nil {
-		return nil, v8.NewTypeError(r.iso, "utf8 decode: "+err.Error())
+		return nil, r.typeError("utf8 decode: " + err.Error())
 	}
 	defer release()
 	n := args[1].Integer()
 	if n < 0 || n > int64(len(src)) {
-		return nil, v8.NewTypeError(r.iso, "utf8 decode: length out of range")
+		return nil, r.typeError("utf8 decode: length out of range")
 	}
 	return v8.NewValue(r.iso, string(src[:n]))
 }
