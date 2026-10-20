@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/scene", s.authenticate(s.getScene))
 	mux.HandleFunc("DELETE /v1/scene", s.authenticate(s.deleteScene))
 	mux.HandleFunc("POST /v1/scene/shader", s.authenticate(s.createShader))
+	mux.HandleFunc("POST /v1/scene/batch", s.authenticate(s.applyBatch))
 	mux.HandleFunc("GET /v1/shader/{id}", s.authenticate(s.getShader))
 	mux.HandleFunc("PUT /v1/shader/{id}", s.authenticate(s.putShader))
 	mux.HandleFunc("DELETE /v1/shader/{id}", s.authenticate(s.deleteShader))
@@ -285,6 +286,8 @@ func (s *Server) auditLine(id auth.Identity, action string, extra map[string]any
 			rec.From = fmt.Sprint(v)
 		case "to":
 			rec.To = fmt.Sprint(v)
+		case "batch":
+			rec.Batch = fmt.Sprint(v)
 		}
 	}
 	if s.audit != nil {
@@ -304,4 +307,6 @@ type record struct {
 	TokenID    string `json:"token_id,omitempty"`
 	TargetName string `json:"target,omitempty"`
 	Code       string `json:"code,omitempty"` // shader.eval: the statement that ran
+	// Batch is the id of the batch (POST /v1/scene/batch) the action was in.
+	Batch string `json:"batch,omitempty"`
 }

@@ -476,9 +476,27 @@ func (m *Manager) AddShader(typ, script string, position int, user string, initi
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	n := m.addShaderLocked(script, position, user, initial)
+	m.rebuildMailboxesLocked()
+	startWorker(m, n)
+	return n.id, nil
+}
+
+// The ...Locked mutators below are the scene changes behind AddShader,
+// DeleteShader, MoveShader, SetScript, SetMuted and SetMask, for a caller
+// that holds m.mu: those methods, and ApplyBatch, which makes many changes
+// under one hold of the lock. The ones that change the scene's order leave
+// rewiring the mailboxes (rebuildMailboxesLocked) to their caller, so a
+// batch rewires once, and addShaderLocked leaves starting the new shader's
+// worker to its caller too, after that rewiring.
+
+// addShaderLocked inserts a TypeJS shader at position (clamped to
+// [1, len(scene)]), masked and muted as initial says, and returns it, its
+// worker not yet started.
+func (m *Manager) addShaderLocked(script string, position int, user string, initial Initial) *node {
 	sid := m.nextID
 	m.nextID++
-	n := newNode(sid, typ, user)
+	n := newNode(sid, TypeJS, user)
 	n.setScript(script)
 	m.setMask(n, initial.Mask)
 	n.muted.Store(initial.Muted)
@@ -499,15 +517,23 @@ func (m *Manager) AddShader(typ, script string, position int, user string, initi
 	its = append(its, n)
 	its = append(its, m.nodes[position:]...)
 	m.nodes = its
-	m.rebuildMailboxesLocked()
-	startWorker(m, n)
-	return sid, nil
+	return n
 }
 
 // DeleteShader removes a shader (roomtone cannot be removed).
 func (m *Manager) DeleteShader(id int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !m.deleteShaderLocked(id) {
+		return false
+	}
+	m.rebuildMailboxesLocked()
+	return true
+}
+
+// deleteShaderLocked removes a shader and stops its worker; false for the
+// roomtone or no such shader.
+func (m *Manager) deleteShaderLocked(id int64) bool {
 	idx := m.indexOf(id)
 	if idx < 0 || m.nodes[idx].isRoom {
 		return false
@@ -519,7 +545,6 @@ func (m *Manager) DeleteShader(id int64) bool {
 	n.logs.close()
 	m.nodes = removeNodeAt(m.nodes, idx)
 	m.boxes = append(m.boxes[:idx], m.boxes[idx+1:]...)
-	m.rebuildMailboxesLocked()
 	return true
 }
 
@@ -549,6 +574,17 @@ func (m *Manager) DeleteAll() {
 func (m *Manager) MoveShader(id int64, position int) (int, int, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	from, to, ok := m.moveShaderLocked(id, position)
+	if ok && from != to {
+		m.rebuildMailboxesLocked()
+	}
+	return from, to, ok
+}
+
+// moveShaderLocked moves a shader to position (clamped to
+// [1, len(scene)-1]), returning its old and new positions; false for the
+// roomtone or no such shader.
+func (m *Manager) moveShaderLocked(id int64, position int) (int, int, bool) {
 	idx := m.indexOf(id)
 	if idx < 0 || m.nodes[idx].isRoom {
 		return 0, 0, false
@@ -565,7 +601,6 @@ func (m *Manager) MoveShader(id int64, position int) (int, int, bool) {
 	n := m.nodes[idx]
 	m.nodes = removeNodeAt(m.nodes, idx)
 	m.nodes = insertNode(m.nodes, position, n)
-	m.rebuildMailboxesLocked()
 	return idx, position, true
 }
 
@@ -583,6 +618,10 @@ func (m *Manager) Len() int {
 func (m *Manager) SetScript(id int64, script string, user string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setScriptLocked(id, script, user)
+}
+
+func (m *Manager) setScriptLocked(id int64, script string, user string) bool {
 	n := m.nodeAt(id)
 	if n == nil || n.isRoom {
 		return false
@@ -605,6 +644,10 @@ func (m *Manager) SetScript(id int64, script string, user string) bool {
 func (m *Manager) SetMuted(id int64, muted bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setMutedLocked(id, muted)
+}
+
+func (m *Manager) setMutedLocked(id int64, muted bool) bool {
 	n := m.nodeAt(id)
 	if n == nil || n.isRoom {
 		return false
@@ -618,6 +661,10 @@ func (m *Manager) SetMuted(id int64, muted bool) bool {
 func (m *Manager) SetMask(id int64, lights []int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setMaskLocked(id, lights)
+}
+
+func (m *Manager) setMaskLocked(id int64, lights []int) bool {
 	n := m.nodeAt(id)
 	if n == nil || n.isRoom {
 		return false

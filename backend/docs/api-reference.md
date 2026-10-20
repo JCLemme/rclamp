@@ -66,7 +66,8 @@ Configured via `auth.json` → `cors_allowed_origins` (default/absent = permissi
 
 ### 3.2 ShaderDescriptor — one scene node
 
-Returned by `GET /v1/scene`, `GET|PUT /v1/shader/{id}`, `POST /v1/scene/shader`.
+Returned by `GET /v1/scene`, `GET|PUT /v1/shader/{id}`, `POST /v1/scene/shader`, and in
+`POST /v1/scene/batch`'s response.
 Scene order is significant: node at `position` renders after node at `position - 1`; the
 roomtone is always `id: 0`, `position: 0`. `type` discriminates node kind and is always
 present; contents key off it (`script` for `"js"`, `template` for `"roomtone"`). Only
@@ -214,7 +215,9 @@ script, …) and a `removed` event for each one deleted.
 
 The scene is compared every 100 ms while anyone's subscribed, so `changing` moves on
 about ten times a second at most. A move shifts several shaders' `position`s: one `shader`
-event each.
+event each. A batch (`POST /v1/scene/batch`) is never seen partway: the events for all of
+its changes come from the same comparison, one after another (along with any other change
+made within the same 100 ms).
 
 #### DELETE `/v1/scene`
 
@@ -244,13 +247,28 @@ Request:
 |---|---|---|---|
 | `type` | string | yes | `"js"` only (the only creatable type today; anything else → `400 bad_type`) |
 | `script` | string | yes | compiled by the sandbox (`--check`) before acceptance |
-| `position` | `int` \| `"top"` \| `"bottom"` \| `null` | no | default `"bottom"` |
+| `position` | `int` \| `"top"` \| `"bottom"` \| `{"after": <id>}` \| `{"before": <id>}` \| `null` | no | default `"bottom"` |
 | `mask` | int[] | no | light ids the shader may not change, as `POST /v1/shader/{id}/mask` takes them; default none (`[]` and `null` are none too) |
 | `muted` | bool | no | start muted, as `POST /v1/shader/{id}/muted`; default `false` |
 
-Position semantics: `"top"` inserts at index 1 (immediately after roomtone); `"bottom"`
-and any unrecognized string append at the end; integers are clamped to `[1, len(scene)]`
-(0 behaves as 1).
+Position semantics, in render order. Shaders render in scene order, `position` 1 first, each
+taking the output of the one before it as its input, so a shader overrides every shader
+before it wherever it changes a light.
+
+- `"top"` inserts at index 1, immediately after the roomtone: it renders first, and every
+  other shader overrides it. `"bottom"`, `null`, and any unrecognized string append at the
+  end: it renders last, and overrides the rest. Integers are clamped to `[1, len(scene)]`
+  (0 behaves as 1).
+- `{"after": <id>}` puts it right after shader `<id>`: it renders next, takes that shader's
+  output as its input, and overrides it. `{"after": 0}` is `"top"`.
+- `{"before": <id>}` puts it right before shader `<id>`, which then renders next, takes this
+  one's output, and overrides it. Nothing goes before the roomtone (`{"before": 0}` is
+  `400`).
+- An anchor that isn't in the scene is `404 not_found` (`no such shader 9 to put it
+  after`). An object that's anything but one `after` or one `before` is `400 bad_body`,
+  unlike an unrecognized string: it's an anchor gone wrong, and the bottom would be the
+  worst guess. In a batch (`POST /v1/scene/batch`), `<id>` can also be the `ref` of a
+  `create` earlier in it.
 
 `mask` and `muted` are in place before the shader's sandbox starts, so its very first frame
 honors them. Creating it and then masking or muting it leaves a moment, between the
@@ -263,9 +281,109 @@ creates the shader unmasked and unmuted: check `mask` and `muted` in the respons
 | `201` | `ShaderDescriptor` of the new node |
 | `400` | `bad_type` — `type` missing or not `"js"` |
 | `400` | `js_compile` — script failed sandbox compile |
-| `400` | `bad_body` — malformed JSON, or `mask` names a light that doesn't exist |
+| `400` | `bad_body` — malformed JSON, `mask` names a light that doesn't exist, or a bad `position` (above) |
+| `404` | `not_found` — `position`'s anchor isn't in the scene |
 | `413` | `too_large` — body > 256 KiB |
 | `500` | `internal` |
+
+#### POST `/v1/scene/batch`
+
+Make several changes to the scene in one step: all of them, or none. Each op is the change
+one endpoint makes, and takes that endpoint's body, with `op` saying which and, for an op
+on an existing shader, `shader` naming it:
+
+| `op` | Fields | As |
+|---|---|---|
+| `create` | `type`, `script`, `position`, `mask`, `muted`; and `ref` | `POST /v1/scene/shader`. `ref` (optional, any non-empty string) names the new shader for later ops in the batch |
+| `script` | `shader`, `script` | `PUT /v1/shader/{id}` with a script |
+| `delete` | `shader` | `DELETE /v1/shader/{id}` |
+| `move` | `shader`, `position` | `POST /v1/shader/{id}/position` |
+| `mask` | `shader`, `mask` | `POST /v1/shader/{id}/mask` |
+| `muted` | `shader`, `muted` | `POST /v1/shader/{id}/muted` |
+| `roomtone` | `lights` | `PUT /v1/shader/0`: merged into the room tone's template |
+
+`shader`, and the shader in a `position`'s `after` or `before`, is a shader id (a number),
+or the `ref` (a string) of a `create` earlier in the same batch. Fields an op doesn't use
+are ignored, as every endpoint ignores fields it doesn't know.
+
+Request:
+
+```json
+{
+  "ops": [
+    { "op": "create", "ref": "glow", "type": "js", "script": "function update(state) { ... }",
+      "position": { "after": 3 }, "mask": [64], "muted": false },
+    { "op": "move", "shader": 5, "position": { "after": "glow" } },
+    { "op": "muted", "shader": 2, "muted": true },
+    { "op": "delete", "shader": 4 },
+    { "op": "roomtone", "lights": { "1": { "brightness": 0.5 } } }
+  ]
+}
+```
+
+**All or nothing, in one step.** Every op is checked before any is made: first as its
+endpoint checks its body (every script is compiled, each distinct one once), then against
+the scene as the ops before it would leave it: the shader it names is there, and wasn't
+deleted by an earlier op; a `ref` names an earlier `create`; an anchor is there. Only if
+every op passes are they all made, in order, under one hold of the scene lock, so between
+two ticks of the pump (every 10 ms), with the pipeline rewired once at the end. Nothing
+that reads the scene sees it partway through a batch: not the pump (which shaders are
+bridged, the room tone, what goes to the lights), `GET /v1/scene`, or the scene events.
+A reorder never shows half done, and a shader is never unmuted before its mask is set,
+whatever order the ops are in.
+
+What the lights show still settles over the next frames, as after any single change: each
+shader renders asynchronously against its latest input, so for a frame or so some shaders
+may have rendered against the scene before the batch. A batch makes the scene change in one
+step, not the light output frame-perfect.
+
+Response `200`:
+
+```json
+{
+  "batch": "3f9a1c2b7d4e",
+  "results": [
+    { "op": "create", "id": 7, "ref": "glow" },
+    { "op": "move", "id": 5, "from": 1, "to": 4 },
+    { "op": "muted", "id": 2 },
+    { "op": "delete", "id": 4 },
+    { "op": "roomtone", "id": 0 }
+  ],
+  "shaders": [ "ShaderDescriptor", "…" ],
+  "removed": [4]
+}
+```
+
+| Field | Notes |
+|---|---|
+| `batch` | the batch's id, also on its audit lines (§8) |
+| `results` | one per op, in order: `op`; `id`, the shader it acted on (a `create`'s new shader; `0` for `roomtone`); `ref`, for a `create` that has one; `from` and `to`, a `move`'s position before and after |
+| `shaders` | the `ShaderDescriptor` (§3.2) of every shader the batch changed, in scene order, as it left them (taken in the same step): those its ops acted on (the roomtone for `roomtone`), and those whose `position` shifted. A shader not listed is as it was. |
+| `removed` | the ids it deleted |
+
+A refused batch changes nothing and audits nothing. Its error names the op that was
+refused (counting from 0) in `op` and before the message, with the status and code its
+endpoint answers with:
+
+```json
+{ "error": "op 3: no such shader 4 (op 1 deleted it)", "code": "not_found", "op": 3 }
+```
+
+| Status | Body |
+|---|---|
+| `200` | as above |
+| `400` | `bad_body` — malformed JSON or no `ops`; an op with an unknown `op`, a required field missing (`shader`, `mask`, `muted`), a bad `mask` or `position`, a `ref` no earlier `create` has or one already taken, or a shader placed before the roomtone or by itself · `bad_type` · `js_compile` · `bad_template` |
+| `404` | `not_found` — an op's `shader`, or its anchor, isn't in the scene by then |
+| `409` | `roomtone` — an op other than `roomtone` on id 0, with its endpoint's message (`script`: "roomtone has no script") |
+| `413` | `too_large` — body > 4 MiB, a script in it > 256 KiB, or more than 1000 ops |
+
+The body cap is 4 MiB, not 256 KiB as for other requests, since a batch carries several
+scripts; each script in it is held to 256 KiB, as when sent on its own. A batch has at most
+1000 ops: they're all checked and made under the scene lock. Scripts are compiled one after
+another before the scene is touched, so a batch of new scripts takes about as long as
+their creates would.
+
+Every single-change endpoint makes its change this way too, as a batch of one op.
 
 #### GET `/v1/scene/health`
 
@@ -349,16 +467,22 @@ starts every Lemtone light at exactly 3000 K, brightness 0.7 (700 lm), fidelity 
 
 #### POST `/v1/shader/{id}/position`
 
-Move a shader to an absolute position. Request/`position` rules as in §4.1 create.
+Move a shader to an absolute position, or right after or right before another shader.
+Request/`position` rules as in §4.1 create (an integer is clamped to `[1, len(scene) - 1]`).
 
 ```json
 { "position": 2 }
 ```
 
+```json
+{ "position": { "after": 5 } }
+```
+
 | Status | Body |
 |---|---|
 | `204` | — |
-| `404` | `not_found` |
+| `400` | `bad_body` — a bad `position`, or one that puts it before the roomtone or by itself |
+| `404` | `not_found` — "no such shader", or `position`'s anchor isn't in the scene |
 | `409` | `roomtone` — "roomtone position is fixed" |
 
 #### POST `/v1/shader/{id}/muted`
@@ -674,7 +798,7 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 
 | Status | Code | Trigger |
 |---|---|---|
-| `400` | `bad_body` | malformed JSON; missing required field (`muted`, `mask`); `mask` names an unknown light |
+| `400` | `bad_body` | malformed JSON; missing required field (`muted`, `mask`); `mask` names an unknown light; a bad `position`; a batch op that's malformed, or names a `ref` no earlier `create` has |
 | `400` | `js_compile` | script failed sandbox `--check` compile |
 | `400` | `bad_template` | roomtone PUT names an unknown light id or channel |
 | `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
@@ -682,10 +806,10 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `400` | `bad_include` | `/v1/scene/ws?include=` names something other than `frames` and `touched`, or nothing |
 | `401` | `unauthorized` | missing / unrecognized token |
 | `403` | `forbidden` | action requires `mint` permission |
-| `404` | `not_found` | unknown shader / token / non-numeric shader id |
-| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval/logs) |
+| `404` | `not_found` | unknown shader / token / non-numeric shader id; a `position`'s anchor |
+| `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval/logs, or a batch op on it) |
 | `409` | `no_sandbox` | `POST /eval` on a shader with no live sandbox |
-| `413` | `too_large` | request body > 256 KiB |
+| `413` | `too_large` | request body > 256 KiB; a batch > 4 MiB, a script in it > 256 KiB, or > 1000 ops |
 | `500` | `internal` | unexpected server failure |
 | `503` | `service` | auth provider unavailable |
 | `503` | `busy` | eval queue full |
@@ -693,11 +817,13 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 
 Limits & resilience notes:
 
-- Request bodies are capped at **256 KiB**; oversize is rejected (`413`), never truncated
+- Request bodies are capped at **256 KiB** (a batch at **4 MiB**, each script in it at 256
+  KiB); oversize is rejected (`413`), never truncated
   into a partial decode.
 - Script compile check is bounded at **5 s**; a hung/absent check binary is treated as a
   best-effort accept — the runtime watchdog, not the pre-check, is the trust boundary.
-- Positions: integers are clamped; `0` behaves as `"top"`; unrecognized strings behave
+- Positions: integers are clamped; `0` behaves as `"top"`; an object must be one `after`
+  or one `before` anchor; unrecognized strings behave
   as `"bottom"`.
 
 ---
@@ -722,13 +848,16 @@ Every mutating request appends one JSON line per action to the audit destination
 | `token_id` | string | `token.mint` / `token.revoke` |
 | `target` | string | `token.mint` (the new token's name) |
 | `code` | string | `shader.eval` (the statement that ran) |
+| `batch` | string | the id of the batch (`POST /v1/scene/batch`) the action was part of |
 
 Actions: `scene.delete`, `scene.create`, `shader.put`, `shader.delete`, `shader.move`,
 `shader.mute`, `shader.unmute`, `shader.mask`, `shader.eval`,
 `roomtone.set` (only when the body names ≥ 1 light),
 `token.mint`, `token.revoke` (one line **per** revoked id, cascaded descendants
 included). A create with a non-empty `mask` or `muted: true` logs `scene.create`, then
-`shader.mask` and `shader.mute` for them, as if they'd been set just after.
+`shader.mask` and `shader.mute` for them, as if they'd been set just after. A batch logs,
+for each op in order, the lines its endpoint would, each with the batch's `batch` id; a
+refused batch logs nothing.
 
 ---
 
@@ -750,6 +879,14 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 # Mute shader 2
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"muted":true}' http://localhost:8080/v1/shader/2/muted
+
+# In one step: create a shader masked from light 64 right after shader 3, move shader 5
+# right after it, and mute shader 2
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"ops":[{"op":"create","ref":"new","type":"js","script":"function update(s){ return s; }","position":{"after":3},"mask":[64]},
+              {"op":"move","shader":5,"position":{"after":"new"}},
+              {"op":"muted","shader":2,"muted":true}]}' \
+  http://localhost:8080/v1/scene/batch
 
 # Mint an API token (mint permission required)
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
