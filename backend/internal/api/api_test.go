@@ -311,6 +311,114 @@ func TestCreateRequiresType(t *testing.T) {
 	}
 }
 
+// createBody is a create request for an idle shader, with `extra` (fields,
+// each led by a comma) added to it.
+func createBody(extra string) string {
+	return `{"type":"js","script":"function update(p,c,i){return {lights:[]}}"` + extra + `}`
+}
+
+// TestCreateMaskedAndMuted: a shader can be created masked and muted, and
+// its descriptor says so; one created without them (or with them empty) is
+// neither, as before.
+func TestCreateMaskedAndMuted(t *testing.T) {
+	ts, _ := testServer(t)
+	code, body := do(t, ts, "POST", "/v1/scene/shader", createBody(`,"mask":[33,1,33],"muted":true`))
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	var d scene.ShaderDescriptor
+	if err := json.Unmarshal([]byte(body), &d); err != nil {
+		t.Fatal(err)
+	}
+	if !d.Muted || !reflect.DeepEqual(d.Mask, []int{1, 33}) {
+		t.Fatalf("created muted = %v, mask = %v, want muted, [1 33]", d.Muted, d.Mask)
+	}
+	if _, got := do(t, ts, "GET", "/v1/shader/"+itoa(d.ID), ""); !strings.Contains(got, `"muted":true`) || !strings.Contains(got, `"mask":[1,33]`) {
+		t.Fatalf("GET after create: %s, want muted, mask [1,33]", got)
+	}
+
+	for _, extra := range []string{``, `,"mask":[],"muted":false`, `,"mask":null,"muted":null`} {
+		code, body := do(t, ts, "POST", "/v1/scene/shader", createBody(extra))
+		if code != http.StatusCreated {
+			t.Fatalf("create with %q: %d %s", extra, code, body)
+		}
+		if strings.Contains(body, `"mask"`) || !strings.Contains(body, `"muted":false`) {
+			t.Fatalf("created with %q: %s, want unmasked and unmuted", extra, body)
+		}
+	}
+}
+
+// TestCreateRejectsBadMask: create refuses a mask that POST
+// /v1/shader/{id}/mask refuses, with the same error, and creates nothing.
+func TestCreateRejectsBadMask(t *testing.T) {
+	ts, _ := testServer(t)
+	code, body := do(t, ts, "POST", "/v1/scene/shader", createBody(""))
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	var d scene.ShaderDescriptor
+	if err := json.Unmarshal([]byte(body), &d); err != nil {
+		t.Fatal(err)
+	}
+	for _, mask := range []string{`[2]`, `[1,2]`, `"1"`} {
+		setCode, setBody := do(t, ts, "POST", "/v1/shader/"+itoa(d.ID)+"/mask", `{"mask":`+mask+`}`)
+		code, body := do(t, ts, "POST", "/v1/scene/shader", createBody(`,"mask":`+mask))
+		if code != http.StatusBadRequest || code != setCode || body != setBody {
+			t.Fatalf("mask %s: create = %d %s, set = %d %s, want the same 400", mask, code, body, setCode, setBody)
+		}
+	}
+	_, body = do(t, ts, "GET", "/v1/scene", "")
+	var nodes []scene.ShaderDescriptor
+	if err := json.Unmarshal([]byte(body), &nodes); err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 2 {
+		t.Fatalf("scene has %d nodes, want 2: a refused create created something", len(nodes))
+	}
+}
+
+// TestCreateAuditsMaskAndMute: a create with a mask and muted is audited as
+// the create, then the mask and the mute, as if they'd been set just after.
+func TestCreateAuditsMaskAndMute(t *testing.T) {
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.Run(ctx)
+	t.Cleanup(cancel)
+	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
+	var buf bytes.Buffer
+	srv := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}), newTestStore(t),
+		ws, logger, shimSandbox(t), func() string { return "" }, &buf, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	if code, body := do(t, ts, "POST", "/v1/scene/shader", createBody(`,"mask":[1],"muted":true`)); code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	var actions []string
+	for _, line := range strings.Split(strings.TrimSpace(buf.String()), "\n") {
+		var rec struct {
+			Action   string `json:"action"`
+			ShaderID int64  `json:"shader_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("audit line not JSON: %q: %v", line, err)
+		}
+		if rec.ShaderID != 1 {
+			t.Fatalf("audit line %q: shader_id %d, want 1", line, rec.ShaderID)
+		}
+		actions = append(actions, rec.Action)
+	}
+	if want := []string{"scene.create", "shader.mask", "shader.mute"}; !reflect.DeepEqual(actions, want) {
+		t.Fatalf("audited %v, want %v", actions, want)
+	}
+}
+
 // TestCORSAllowlist ensures the CORS origin policy follows the allowlist:
 // empty allowlist = dev permissive "*", non-empty = echo an allowed origin,
 // and a disallowed origin gets no Allow-Origin header (M5).

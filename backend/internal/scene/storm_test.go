@@ -203,7 +203,7 @@ func TestPoisonShaderCappedThenRecovers(t *testing.T) {
 	m.BackoffBase = 10 * time.Millisecond
 	m.BackoffMax = 40 * time.Millisecond
 	m.MaxStartFails = 4
-	id, err := m.AddShader("js", poisonShader, 1, "test")
+	id, err := m.AddShader("js", poisonShader, 1, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}

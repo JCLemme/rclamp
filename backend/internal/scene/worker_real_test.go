@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -213,7 +215,7 @@ func TestWorkerRealLiveness(t *testing.T) {
 	cancel := runManager(t, m)
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
-	id, err := m.AddShader("js", liveShader, 1, "t")
+	id, err := m.AddShader("js", liveShader, 1, "t", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +255,7 @@ func TestWorkerRealCrashRespawn(t *testing.T) {
 	cancel := runManager(t, m)
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
-	id, err := m.AddShader("js", liveShader, 1, "t")
+	id, err := m.AddShader("js", liveShader, 1, "t", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +316,7 @@ func TestWorkerRealGracefulStop(t *testing.T) {
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
 	for range 3 {
-		if _, err := m.AddShader("js", liveShader, 1, "t"); err != nil {
+		if _, err := m.AddShader("js", liveShader, 1, "t", Initial{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -365,5 +367,94 @@ func TestWorkerRealGracefulStop(t *testing.T) {
 	}
 	if _, ok := goroutinesSettled(t, base, 20); !ok {
 		t.Fatalf("goroutine leak after graceful stop: %d > base %d + 20", runtime.NumGoroutine(), base)
+	}
+}
+
+// twoLightShader changes light 1's red and light 33's brightness every tick.
+const twoLightShader = `
+let t = 0;
+function update(prev, current_time, initial_time) {
+  t = t + 1;
+  return { lights: [{ id: 1, channels: { red: t % 256 } }, { id: 33, channels: { brightness: t % 256 } }] };
+}
+`
+
+// frameSink keeps every final state it's sent: what would go to the lights.
+type frameSink struct {
+	mu     sync.Mutex
+	frames []*state.State
+}
+
+func (s *frameSink) Name() string { return "frames" }
+
+func (s *frameSink) Run(ctx context.Context, in <-chan *state.State) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case st := <-in:
+			s.mu.Lock()
+			s.frames = append(s.frames, st)
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *frameSink) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.frames)
+}
+
+// TestWorkerRealStartsMaskedOrMuted: a shader created masked from light 1
+// never gets its change to light 1 to the lights, not even in its first
+// frame, though its change to light 33 gets through; one created muted gets
+// neither through. Both are trying to change light 1 all along.
+func TestWorkerRealStartsMaskedOrMuted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial Initial
+	}{
+		{"masked", Initial{Mask: []int{1}}},
+		{"muted", Initial{Muted: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := realManager(t)
+			sink := &frameSink{}
+			m.RegisterSink(sink)
+			cancel := runManager(t, m)
+			time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
+
+			id, err := m.AddShader("js", twoLightShader, 1, "t", tc.initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			poll(t, 5*time.Second, "shader never tried to change light 1", func() bool {
+				d, _ := m.GetShader(id)
+				return slices.Contains(d.Changing, 1)
+			})
+			after := sink.count() + 10
+			poll(t, 5*time.Second, "frames stopped reaching the sink", func() bool {
+				return sink.count() >= after
+			})
+			cancel()
+
+			room := byLight(m.rt.State(0))
+			sink.mu.Lock()
+			defer sink.mu.Unlock()
+			through := false
+			for i, st := range sink.frames {
+				got := byLight(st)
+				if !sameChannels(got[1], room[1]) {
+					t.Fatalf("frame %d of %d: light 1 = %v, want the roomtone's %v", i, len(sink.frames), got[1], room[1])
+				}
+				if !sameChannels(got[33], room[33]) {
+					through = true
+				}
+			}
+			if want := !tc.initial.Muted; through != want {
+				t.Fatalf("its change to light 33 got through: %v, want %v", through, want)
+			}
+		})
 	}
 }

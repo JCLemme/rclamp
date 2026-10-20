@@ -42,8 +42,10 @@ type PreparedShader struct {
 // loaded, or failed to set up (the shader then goes in errored, as a cold
 // start would leave it), or there's no process to load it, or PrepareWait
 // has passed (it goes on starting). Only a script that doesn't compile is an
-// error, a *CompileError, and its sandbox is stopped.
-func (m *Manager) PrepareShader(typ, script, user string) (*PreparedShader, error) {
+// error, a *CompileError, and its sandbox is stopped. It's masked and muted
+// as initial says from the start, so it goes in that way: from its first
+// frame in the scene it changes only what it may.
+func (m *Manager) PrepareShader(typ, script, user string, initial Initial) (*PreparedShader, error) {
 	if typ != TypeJS {
 		return nil, fmt.Errorf("unsupported shader type %q (only %q can be created)", typ, TypeJS)
 	}
@@ -51,6 +53,8 @@ func (m *Manager) PrepareShader(typ, script, user string) (*PreparedShader, erro
 	n := newNode(m.nextID, typ, user)
 	m.nextID++
 	n.setScript(script)
+	m.setMask(n, initial.Mask)
+	n.muted.Store(initial.Muted)
 	startWorker(m, n)
 	m.prepared[n] = struct{}{}
 	m.mu.Unlock()

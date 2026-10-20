@@ -39,6 +39,11 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		Type     string          `json:"type"`
 		Script   string          `json:"script"`
 		Position json.RawMessage `json:"position"` // null | int | "top" | "bottom"
+		// Optional: the shader starts with them, from its first frame,
+		// instead of being masked or muted a moment after it starts. Left
+		// out, it's unmasked and unmuted.
+		Mask  []int `json:"mask"`
+		Muted bool  `json:"muted"`
 	}
 	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
@@ -51,6 +56,10 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_type", `only "js" shaders can be created`)
 		return
 	}
+	if err := s.checkMask(body.Mask); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
+		return
+	}
 	// The schedule is read before the shader starts, so a bad one costs no
 	// sandbox and a future one gets its 202 however long the start takes.
 	due, scheduled, err := scheduledDue(r, time.Now())
@@ -59,9 +68,10 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The shader's sandbox starts and loads the script before the shader goes
-	// in (scene.PrepareShader), so it renders in the first frame it's in.
-	// Its compile is the create's write-time check (§10.1), in place of --check.
-	p, err := s.mgr.PrepareShader(body.Type, body.Script, id.Name())
+	// in (scene.PrepareShader), so it renders in the first frame it's in,
+	// already masked and muted as asked. Its compile is the create's
+	// write-time check (§10.1), in place of --check.
+	p, err := s.mgr.PrepareShader(body.Type, body.Script, id.Name(), scene.Initial{Mask: body.Mask, Muted: body.Muted})
 	if err != nil {
 		var ce *scene.CompileError
 		if errors.As(err, &ce) {
@@ -84,9 +94,21 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 			return opResult{status: http.StatusCreated}
 		},
 		discard: p.Discard,
+		// Its id is known now, so a scheduled create's 202 says it: what's
+		// scheduled for the shader after (or with) it can name it.
+		created: p.ID(),
 		audit: func(res opResult) {
-			if res.status < 400 {
-				s.auditLine(id, "scene.create", map[string]any{"shader_id": sid})
+			if res.status >= 400 {
+				return
+			}
+			s.auditLine(id, "scene.create", map[string]any{"shader_id": sid})
+			// Audited as if masked and muted just after: the same lines those
+			// endpoints write.
+			if len(body.Mask) > 0 {
+				s.auditLine(id, "shader.mask", map[string]any{"shader_id": sid, "lights": len(body.Mask)})
+			}
+			if body.Muted {
+				s.auditLine(id, "shader.mute", map[string]any{"shader_id": sid})
 			}
 		},
 		reply: func(w http.ResponseWriter, res opResult) {
@@ -307,12 +329,9 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_body", "mask required")
 		return
 	}
-	lights := s.mgr.Layout().Lights
-	for _, id := range *body.Mask {
-		if _, ok := lights[id]; !ok {
-			writeErr(w, http.StatusBadRequest, "bad_body", fmt.Sprintf("no light %d", id))
-			return
-		}
+	if err := s.checkMask(*body.Mask); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
+		return
 	}
 	s.scheduleOrApply(w, r, actor, &schedOp{
 		apply: func(tx *scene.Tx) opResult {
@@ -328,6 +347,18 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 		},
 		reply: func(w http.ResponseWriter, res opResult) { w.WriteHeader(res.status) },
 	})
+}
+
+// checkMask makes sure every id in a mask (setMask's, or createShader's) is
+// a light.
+func (s *Server) checkMask(mask []int) error {
+	lights := s.mgr.Layout().Lights
+	for _, id := range mask {
+		if _, ok := lights[id]; !ok {
+			return fmt.Errorf("no light %d", id)
+		}
+	}
+	return nil
 }
 
 func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {

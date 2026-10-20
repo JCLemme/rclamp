@@ -178,7 +178,7 @@ func TestPreparedShaderRendersOnItsFirstBeat(t *testing.T) {
 	t.Run("prepared", func(t *testing.T) {
 		m, sk := startManager(t, delayedSandbox(t, sandboxDelay))
 		start := time.Now()
-		p, err := m.PrepareShader(TypeJS, markShader, "test")
+		p, err := m.PrepareShader(TypeJS, markShader, "test", Initial{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -206,11 +206,49 @@ func TestPreparedShaderRendersOnItsFirstBeat(t *testing.T) {
 	})
 }
 
+// TestPreparedShaderGoesInMaskedOrMuted: a shader prepared masked off a light,
+// or muted, never changes it, from its first frame in the scene: no frame
+// the room sends shows it there.
+func TestPreparedShaderGoesInMaskedOrMuted(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		initial Initial
+		shows   bool
+	}{
+		{"unmasked", Initial{}, true},
+		{"masked", Initial{Mask: []int{33}}, false},
+		{"muted", Initial{Muted: true}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, sk := startManager(t, sandboxBin)
+			p, err := m.PrepareShader(TypeJS, markShader, "test", c.initial)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := time.Now()
+			m.Transact(func(tx *Tx) { tx.AddPrepared(p, tx.Len()) })
+			time.Sleep(500 * time.Millisecond)
+			var marked int
+			for _, f := range sk.snapshot() {
+				if f.marked && f.at.After(in) {
+					marked++
+				}
+			}
+			if c.shows && marked == 0 {
+				t.Fatal("the unmasked shader never showed")
+			}
+			if !c.shows && marked > 0 {
+				t.Fatalf("%d frames showed the shader on a light it went in kept off", marked)
+			}
+		})
+	}
+}
+
 // TestPrepareShaderCompileError: a script that doesn't compile is an error,
 // and leaves neither the scene nor a prepared shader behind.
 func TestPrepareShaderCompileError(t *testing.T) {
 	m, _ := startManager(t, sandboxBin)
-	_, err := m.PrepareShader(TypeJS, `function update(p, c, i) { return {`, "test")
+	_, err := m.PrepareShader(TypeJS, `function update(p, c, i) { return {`, "test", Initial{})
 	var ce *CompileError
 	if !errors.As(err, &ce) || !strings.Contains(ce.Msg, "SyntaxError") {
 		t.Fatalf("PrepareShader = %v, want a *CompileError with the SyntaxError", err)
@@ -228,7 +266,7 @@ func TestPrepareShaderCompileError(t *testing.T) {
 // it, and is errored from the moment it's in.
 func TestPreparedShaderSetupErrorGoesInErrored(t *testing.T) {
 	m, _ := startManager(t, sandboxBin)
-	p, err := m.PrepareShader(TypeJS, `throw new Error("setup failed"); function update(p, c, i) { return { lights: [] }; }`, "test")
+	p, err := m.PrepareShader(TypeJS, `throw new Error("setup failed"); function update(p, c, i) { return { lights: [] }; }`, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +283,7 @@ func TestPreparedShaderSetupErrorGoesInErrored(t *testing.T) {
 func TestPreparedShaderUpdateThrowsInWarmUp(t *testing.T) {
 	m, _ := startManager(t, sandboxBin)
 	start := time.Now()
-	p, err := m.PrepareShader(TypeJS, `function update(p, c, i) { throw new Error("no"); }`, "test")
+	p, err := m.PrepareShader(TypeJS, `function update(p, c, i) { throw new Error("no"); }`, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +301,7 @@ func TestPreparedShaderUpdateThrowsInWarmUp(t *testing.T) {
 // shader can't go in.
 func TestPreparedShaderDiscard(t *testing.T) {
 	m, _ := startManager(t, sandboxBin)
-	p, err := m.PrepareShader(TypeJS, liveShader, "test")
+	p, err := m.PrepareShader(TypeJS, liveShader, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +326,7 @@ func TestPreparedShaderDiscard(t *testing.T) {
 func TestPrepareShaderWithoutASandbox(t *testing.T) {
 	m, _ := startManager(t, filepath.Join(t.TempDir(), "no-such-sandbox"))
 	start := time.Now()
-	p, err := m.PrepareShader(TypeJS, liveShader, "test")
+	p, err := m.PrepareShader(TypeJS, liveShader, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +346,7 @@ func TestPrepareShaderWaitsAtMostPrepareWait(t *testing.T) {
 	m, sk := startManager(t, delayedSandbox(t, 2*time.Second))
 	m.PrepareWait = 200 * time.Millisecond
 	start := time.Now()
-	p, err := m.PrepareShader(TypeJS, markShader, "test")
+	p, err := m.PrepareShader(TypeJS, markShader, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +371,7 @@ func TestShutdownStopsPreparedShaders(t *testing.T) {
 		close(done)
 	}()
 	poll(t, 5*time.Second, "the room sent nothing", func() bool { return len(sk.snapshot()) > 0 })
-	p, err := m.PrepareShader(TypeJS, liveShader, "test")
+	p, err := m.PrepareShader(TypeJS, liveShader, "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -470,24 +470,37 @@ func (m *Manager) nodeAt(id int64) *node {
 	return nil
 }
 
+// Initial is how a new shader starts, besides its script: its mask (the
+// lights it may not change, as SetMask takes them) and its mute. The zero
+// value is unmasked and unmuted.
+type Initial struct {
+	Mask  []int
+	Muted bool
+}
+
 // AddShader inserts a shader at the given position and starts its worker.
 // Only TypeJS shaders can be created through this path; the roomtone is
-// constructed by New and has no API to mint another.
-func (m *Manager) AddShader(typ, script string, position int, user string) (int64, error) {
+// constructed by New and has no API to mint another. The shader is masked
+// and muted as `initial` says before its worker starts, so its very first
+// frame honors them; to everyone else it looks as if it had been created,
+// then masked and muted, with no moment in between.
+func (m *Manager) AddShader(typ, script string, position int, user string, initial Initial) (int64, error) {
 	if typ != TypeJS {
 		return 0, fmt.Errorf("unsupported shader type %q (only %q can be created)", typ, TypeJS)
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.addShaderLocked(typ, script, position, user)
+	return m.addShaderLocked(typ, script, position, user, initial)
 }
 
 // addShaderLocked is AddShader with the scene lock already held (Tx).
-func (m *Manager) addShaderLocked(typ, script string, position int, user string) (int64, error) {
+func (m *Manager) addShaderLocked(typ, script string, position int, user string, initial Initial) (int64, error) {
 	sid := m.nextID
 	m.nextID++
 	n := newNode(sid, typ, user)
 	n.setScript(script)
+	m.setMask(n, initial.Mask)
+	n.muted.Store(initial.Muted)
 	m.insertLocked(n, position)
 	startWorker(m, n)
 	return sid, nil
@@ -669,10 +682,17 @@ func (m *Manager) setMaskLocked(id int64, lights []int) bool {
 	if n == nil || n.isRoom {
 		return false
 	}
+	m.setMask(n, lights)
+	return true
+}
+
+// setMask is SetMask for a node in hand (AddShader's or PrepareShader's,
+// before it's started).
+func (m *Manager) setMask(n *node, lights []int) {
 	if len(lights) == 0 {
 		n.mask.Store(nil)
 		n.maskBits.Store(nil)
-		return true
+		return
 	}
 	set := make(map[int]struct{}, len(lights))
 	bits := make([]byte, m.fieldBytes)
@@ -684,7 +704,6 @@ func (m *Manager) setMaskLocked(id int64, lights []int) bool {
 	}
 	n.mask.Store(&set)
 	n.maskBits.Store(&bits)
-	return true
 }
 
 func (m *Manager) indexOf(id int64) int {

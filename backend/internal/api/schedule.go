@@ -54,12 +54,14 @@ type opResult struct {
 // lock held): audit emits the §11 audit line from results apply captured;
 // reply writes the inline (unscheduled) response and is unused for
 // scheduled jobs. discard, if set, releases what the op holds when it's
-// turned away unapplied (a full queue): a create's prepared shader.
+// turned away unapplied (a full queue): a create's prepared shader. created
+// is the id of the shader a create makes, which its 202 gives.
 type schedOp struct {
 	apply   func(tx *scene.Tx) opResult
 	audit   func(res opResult)
 	reply   func(w http.ResponseWriter, res opResult)
 	discard func()
+	created int64
 }
 
 // evalSchedOp is a scheduled eval. It cannot join the scene transaction
@@ -198,11 +200,15 @@ func (s *Server) scheduleOrApplyAt(w http.ResponseWriter, actor auth.Identity, d
 		}
 		frame := scene.LandsIn(due, time.Now())
 		s.logger.Info("request scheduled", "user", actor.Name(), "job", id, "due", due.Format(time.RFC3339), "frame", frame.Format(time.RFC3339Nano))
-		writeJSON(w, http.StatusAccepted, map[string]any{
+		ack := map[string]any{
 			"id":           id,
 			"scheduled_at": due.Format(time.RFC3339Nano),
 			"frame_at":     frame.UTC().Format(time.RFC3339Nano),
-		})
+		}
+		if op.created != 0 {
+			ack["shader_id"] = op.created
+		}
+		writeJSON(w, http.StatusAccepted, ack)
 		return
 	}
 	var res opResult

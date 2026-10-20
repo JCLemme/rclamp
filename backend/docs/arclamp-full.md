@@ -915,7 +915,8 @@ patterns.
 ```
 GET    /v1/scene            → ordered list of shader descriptors + each's state
 DELETE /v1/scene            → remove all shaders except roomtone (restore blank default)
-POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <pos|null> }  → shader obj
+POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <pos|null>,
+                                    "mask"?: [<light id>…], "muted"?: bool }  → shader obj
 GET    /v1/shader/{id}      → shader descriptor
 PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
 DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)
@@ -973,10 +974,13 @@ failure; bodies `{"error": "…"}` and a machine `code` if needed.
 **Scheduled requests.** Any mutating scene route (and `POST /v1/shader/{id}/eval`) accepts
 an `X-Arclamp-Schedule` header — an RFC 3339 timestamp or integer milliseconds since the
 Unix epoch (UTC). With a future time the request is
-validated on arrival (bad bodies, unknown ids, and compile failures still fast-fail
+validated on arrival (bad bodies, unknown lights, and compile failures still fast-fail
 with their normal `4xx`), queued, and answered `202 {"id", "scheduled_at", "frame_at"}`; a
 time at or in the past schedules nothing — the request applies inline with its usual
-response. Times normalize to UTC and truncate to milliseconds. **A scheduled change is in
+response. Which shader a request names is checked when it applies, not on arrival, so a
+change can be scheduled for a shader a scheduled create will make: that create's `202`
+also has the new shader's `shader_id`, and what's scheduled for it in the same frame lands
+after it, in arrival order. Times normalize to UTC and truncate to milliseconds. **A scheduled change is in
 its frame: the first frame at or after its due time** (`frame_at`; the frame after that if
 the request arrived too late to make it). The pump applies every change due by a frame at
 the start of the chain that makes that frame (§8.2), which is up to 10 ms *before* the due

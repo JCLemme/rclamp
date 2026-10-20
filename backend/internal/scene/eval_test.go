@@ -205,7 +205,7 @@ func TestWorkerRealEvalRoundTrip(t *testing.T) {
 	runManager(t, m)
 	time.Sleep(50 * time.Millisecond) // let Run initialize m.ctx before AddShader
 
-	id, err := m.AddShader("js", liveShader, 1, "t")
+	id, err := m.AddShader("js", liveShader, 1, "t", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}

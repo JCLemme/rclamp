@@ -98,7 +98,7 @@ func stack(t *testing.T, scripts ...string) (*Manager, *stampSink) {
 	runManager(t, m)
 	poll(t, 5*time.Second, "the room sent nothing", func() bool { return len(sk.since(time.Time{})) > 0 })
 	for _, s := range scripts {
-		p, err := m.PrepareShader(TypeJS, s, "test")
+		p, err := m.PrepareShader(TypeJS, s, "test", Initial{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,7 +207,7 @@ func TestChainOneOffOverrunHoldsAFrame(t *testing.T) {
 // if it had been in for long, and in no frame before.
 func TestScheduledAddIsInItsFrame(t *testing.T) {
 	m, sk := stack(t, timeShader("red", 0, 0))
-	p, err := m.PrepareShader(TypeJS, timeShader("cold", 0, 0), "test")
+	p, err := m.PrepareShader(TypeJS, timeShader("cold", 0, 0), "test", Initial{})
 	if err != nil {
 		t.Fatal(err)
 	}

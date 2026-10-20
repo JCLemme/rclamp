@@ -29,7 +29,7 @@ func (tx *Tx) AddShader(typ, script string, position int, user string) (int64, e
 	if typ != TypeJS {
 		return 0, fmt.Errorf("unsupported shader type %q (only %q can be created)", typ, TypeJS)
 	}
-	return tx.m.addShaderLocked(typ, script, position, user)
+	return tx.m.addShaderLocked(typ, script, position, user, Initial{})
 }
 
 // AddPrepared puts a prepared shader (PrepareShader) in at the given
