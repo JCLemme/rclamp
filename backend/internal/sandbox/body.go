@@ -2,16 +2,15 @@ package sandbox
 
 // Streaming fetch bodies. fetch() resolves once the response headers arrive;
 // the body then streams on the fetch's worker into a small per-body buffer
-// that the shader drains through the prelude's ReadableStream
-// (res.body.getReader().read(), for await, or text()/json()/arrayBuffer()).
-// The worker stops reading while the buffer is full, so a shader that reads
+// that the platform's byte ReadableStream (web/fetch.js) pulls from. The
+// worker stops reading while the buffer is full, so a shader that reads
 // slowly slows the server down through TCP instead of growing memory; bytes
 // are never dropped, as a gap would corrupt the stream.
 //
-// Go owns the I/O and the buffer; the prelude owns the stream semantics and
-// every promise. Go only tells it, through __arclamp_body_wake(id), that a
-// body has something new: bytes, its end, or an error. Bytes cross through a
-// SharedArrayBuffer the prelude passes in, because v8go can hand Go a
+// Go owns the I/O and the buffer; the platform owns the stream and every
+// promise. Go only tells it, through __arclamp_body_wake(id), that a body has
+// something new: bytes, its end, or an error. Bytes cross through a
+// SharedArrayBuffer the platform passes in, because v8go can hand Go a
 // writable view of one but can't make an ArrayBuffer out of Go bytes.
 
 import (
@@ -34,7 +33,8 @@ const (
 	bodyChunk = 16 << 10
 	// maxOpenFetches caps the fetches a sandbox has open at once: in flight,
 	// or with a body the shader hasn't read to the end or cancelled. Each
-	// holds a connection and up to bodyBufCap of buffer.
+	// holds a connection and up to bodyBufCap of buffer. More wait their turn
+	// (r.queued), as a browser's wait for a connection.
 	maxOpenFetches = 64
 )
 
@@ -82,17 +82,6 @@ func newFetchBody(id int64) *fetchBody {
 	return b
 }
 
-// fail marks the body failed (an abort while it streams): reads throw msg
-// from now on, and the worker stops.
-func (b *fetchBody) fail(msg string) {
-	b.mu.Lock()
-	if b.err == "" && !b.closed {
-		b.err = msg
-	}
-	b.room.Broadcast()
-	b.mu.Unlock()
-}
-
 // pump reads the response body into b, on the fetch's worker, until the body
 // ends, fails or closes. ctx is the fetch's context: cancelling it (abort,
 // AbortSignal.timeout(), cancel, reload) unblocks a read in progress.
@@ -129,8 +118,8 @@ func (r *Runner) pump(ctx context.Context, b *fetchBody, body io.Reader) {
 	}
 }
 
-// wake tells the Run loop that b has something new for the shader. Off the
-// V8 thread only: the V8 thread drains bodyWake, so it uses wakeLocal.
+// wake tells the Run loop that b has something new for the shader. Fetch
+// workers only.
 func (r *Runner) wake(b *fetchBody) {
 	if !b.woken.CompareAndSwap(false, true) {
 		return
@@ -141,13 +130,6 @@ func (r *Runner) wake(b *fetchBody) {
 	}
 }
 
-// wakeLocal is wake for the V8 thread.
-func (r *Runner) wakeLocal(b *fetchBody) {
-	if b.woken.CompareAndSwap(false, true) {
-		r.localWakes = append(r.localWakes, b)
-	}
-}
-
 // deliverWakes delivers the wakes queued when it starts, each as its own task
 // with its microtasks. Wakes queued meanwhile wait for the next pass, so a
 // fast stream can't starve update() and the timers.
@@ -155,15 +137,10 @@ func (r *Runner) deliverWakes() {
 	for n := len(r.bodyWake); n > 0; n-- {
 		r.deliverWake(<-r.bodyWake)
 	}
-	local := r.localWakes
-	r.localWakes = nil
-	for _, b := range local {
-		r.deliverWake(b)
-	}
 }
 
-// deliverWake runs the prelude's __arclamp_body_wake(id), which reads what b
-// has into the body's stream and settles the reads waiting on it.
+// deliverWake runs the platform's __arclamp_body_wake(id), which reads what
+// b has into the body's stream.
 func (r *Runner) deliverWake(b *fetchBody) {
 	if r.bodies[b.id] != b || r.poisoned() {
 		return // freed since the wake was queued: read to its end, cancelled, reloaded
@@ -171,7 +148,7 @@ func (r *Runner) deliverWake(b *fetchBody) {
 	b.woken.Store(false) // before JS reads, so bytes landing mid-read wake it again
 	fv := r.get(r.global, "__arclamp_body_wake")
 	if fv == nil || !fv.IsFunction() {
-		return // a prelude without streaming bodies
+		return // no platform fetch (never, outside tests that replace it)
 	}
 	fn, _ := fv.AsFunction()
 	idv, _ := v8.NewValue(r.iso, float64(b.id))
@@ -204,29 +181,25 @@ func (b *fetchBody) close() {
 	b.mu.Unlock()
 }
 
-// finishFetch ends a fetch: it leaves its controller's cancel set, so a later
-// abort() doesn't touch it, and its context is cancelled, which closes the
-// connection if the body was still open. V8 thread only.
+// finishFetch ends a fetch: its context is cancelled, which closes the
+// connection if the body was still open, and a queued fetch takes its place.
+// V8 thread only.
 func (r *Runner) finishFetch(id int64) {
-	if key, ok := r.fetchCtrl[id]; ok {
-		if m, ok := r.ctrlAbort[key]; ok {
-			delete(m, id)
-			if len(m) == 0 {
-				delete(r.ctrlAbort, key)
-			}
-		}
-		delete(r.fetchCtrl, id)
-	}
 	if cancel, ok := r.inflight[id]; ok {
 		cancel()
 		delete(r.inflight, id)
 	}
+	for len(r.queued) > 0 && len(r.inflight) < maxOpenFetches {
+		job := r.queued[0]
+		r.queued = r.queued[1:]
+		r.startFetch(job)
+	}
 }
 
-// bodyReadCallback implements __arclamp_body_read(id, scratch): it copies
-// the body's buffered bytes into the scratch SharedArrayBuffer and returns
-// how many. 0 means nothing yet (a wake follows when there is), -1 the end of
-// the body. A failed body throws its error ("Aborted", say). The end and a
+// bodyReadCallback implements __arclamp_body_read(id, scratch, max): it copies
+// up to max of the body's buffered bytes into the scratch SharedArrayBuffer
+// and returns how many. 0 means nothing yet (a wake follows when there is),
+// -1 the end of the body. A failed body throws its error. The end and a
 // failure free the body.
 func (r *Runner) bodyReadCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
 	args := info.Args()
@@ -242,6 +215,11 @@ func (r *Runner) bodyReadCallback(info *v8.FunctionCallbackInfo) (*v8.Value, err
 		return nil, r.typeError("body read: " + err.Error())
 	}
 	defer release()
+	if len(args) > 2 && args[2].IsNumber() {
+		if max := args[2].Integer(); max >= 0 && max < int64(len(dst)) {
+			dst = dst[:max]
+		}
+	}
 	b.mu.Lock()
 	failed := b.err
 	n := 0
@@ -265,9 +243,9 @@ func (r *Runner) bodyReadCallback(info *v8.FunctionCallbackInfo) (*v8.Value, err
 	return v8.NewValue(r.iso, int32(0))
 }
 
-// bodyCancelCallback implements __arclamp_body_cancel(id): the shader is done
-// with the body before its end (reader.cancel(), or text() past its size
-// cap), so its connection closes. Idempotent.
+// bodyCancelCallback implements __arclamp_body_cancel(id): the stream was
+// cancelled before its end (or the response has a null body), so its
+// connection closes. Idempotent.
 func (r *Runner) bodyCancelCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 	args := info.Args()
 	if len(args) > 0 && args[0].IsNumber() {
@@ -276,24 +254,4 @@ func (r *Runner) bodyCancelCallback(info *v8.FunctionCallbackInfo) *v8.Value {
 		}
 	}
 	return nil
-}
-
-// utf8DecodeCallback implements __arclamp_utf8_decode(sab, n): the first n
-// bytes of a SharedArrayBuffer as a string, for TextDecoder and text(). V8
-// turns malformed UTF-8 into U+FFFD, as TextDecoder does by default.
-func (r *Runner) utf8DecodeCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error) {
-	args := info.Args()
-	if len(args) < 2 || !args[0].IsSharedArrayBuffer() || !args[1].IsNumber() {
-		return nil, r.typeError("utf8 decode: SharedArrayBuffer and length required")
-	}
-	src, release, err := args[0].SharedArrayBufferGetContents()
-	if err != nil {
-		return nil, r.typeError("utf8 decode: " + err.Error())
-	}
-	defer release()
-	n := args[1].Integer()
-	if n < 0 || n > int64(len(src)) {
-		return nil, r.typeError("utf8 decode: length out of range")
-	}
-	return v8.NewValue(r.iso, string(src[:n]))
 }

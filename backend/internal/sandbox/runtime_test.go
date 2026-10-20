@@ -238,16 +238,10 @@ func TestFetchHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Shader fetches once and tags a console.log on completion so the test can
-	// wait for the request to have fired before asserting the header.
+	// Shader fetches once (the sandbox's own fetch: testPrelude has none) and
+	// tags a console.log on completion so the test can wait for the request
+	// to have fired before asserting the header.
 	script := testPrelude + `
-var fetch = function (url, opts) {
-  opts = opts || {};
-  var headers = typeof opts.headers === 'string' ? opts.headers : JSON.stringify(opts.headers || {});
-  return __arclamp_fetch(url, { method: opts.method || 'GET', headers: headers, body: opts.body || '' }).then(function (r) {
-    return { ok: r.ok, status: r.status };
-  });
-};
 var done = false;
 function update(prev, current_time, initial_time) {
   if (!done) {
@@ -573,7 +567,8 @@ setup();
 
 // TestFetchBodyErrorsReject pins a body that fails partway (an abort or an
 // AbortSignal.timeout() while it downloads, or a server that hangs up early)
-// as a rejected fetch. It used to resolve ok with whatever bytes had arrived.
+// as a rejected read, with the error the standards give: the signal's reason
+// (an AbortError or TimeoutError DOMException) or a network error's TypeError.
 func TestFetchBodyErrorsReject(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -605,9 +600,9 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, "ABORT:rejected Aborted", 3*time.Second)
-	waitLog(t, br, logs, "TIMEOUT:rejected Aborted", 3*time.Second)
-	waitLog(t, br, logs, "CUT:rejected", 3*time.Second)
+	waitLog(t, br, logs, "ABORT:rejected AbortError: signal is aborted without reason", 3*time.Second)
+	waitLog(t, br, logs, "TIMEOUT:rejected TimeoutError: signal timed out", 3*time.Second)
+	waitLog(t, br, logs, "CUT:rejected TypeError: fetch failed: unexpected EOF", 3*time.Second)
 	for _, m := range *logs {
 		if strings.Contains(m, ":resolved") {
 			t.Fatalf("a failed body resolved: %q", m)
@@ -864,7 +859,7 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 }
 
 // TestAbortSignalTimeout pins AbortSignal.timeout: a fetch with a short
-// timeout rejects with "Aborted" (not the 30s backstop).
+// timeout rejects with the signal's TimeoutError (not the 30s backstop).
 func TestAbortSignalTimeout(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Delay past the timeout; the timeout must cancel first.
@@ -879,7 +874,7 @@ function setup() {
   fetch('` + srv.URL + `', { signal: AbortSignal.timeout(200) }).then(function (res) {
     console.log('TIMEOUT:resolved');
   }).catch(function (e) {
-    console.log('TIMEOUT:' + e);
+    console.log('TIMEOUT:' + (e instanceof DOMException) + ' ' + e);
   });
 }
 setup();
@@ -889,8 +884,9 @@ setup();
 	for i := 0; i < 4; i++ {
 		commit()
 	}
-	// The fetch starts; the 200ms timeout aborts it; promise rejects "Aborted".
-	waitLog(t, br, logs, "TIMEOUT:Aborted", 5*time.Second)
+	// The fetch starts; the 200ms timeout aborts it; the promise rejects with
+	// the signal's reason.
+	waitLog(t, br, logs, "TIMEOUT:true TimeoutError: signal timed out", 5*time.Second)
 }
 
 // TestBase64RoundTrip wires a no-op loop to keep the server handler alive.

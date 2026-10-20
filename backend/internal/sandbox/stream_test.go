@@ -115,12 +115,14 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	waitLog(t, br, logs, fmt.Sprintf("READ:%d", total), 15*time.Second)
 }
 
-// TestFetchStreamAbortCancelBreak: an abort mid-stream rejects the next read
-// "Aborted", reader.cancel() ends the stream, and breaking out of a for await
-// cancels it, and each of them closes the connection.
+// TestFetchStreamAbortCancelBreak: an abort mid-stream errors the body with
+// the signal's reason (the default AbortError, or the reason abort() was
+// given, the very object), reader.cancel() ends the stream, and breaking out
+// of a for await cancels it; each closes the connection.
 func TestFetchStreamAbortCancelBreak(t *testing.T) {
 	gone := map[string]chan struct{}{
 		"/abort":  make(chan struct{}),
+		"/reason": make(chan struct{}),
 		"/cancel": make(chan struct{}),
 		"/break":  make(chan struct{}),
 	}
@@ -138,7 +140,17 @@ fetch('` + srv.URL + `/abort', { signal: c.signal }).then(async function (res) {
   var reader = res.body.getReader();
   await reader.read();
   c.abort();
-  try { await reader.read(); console.log('ABORT:read'); } catch (e) { console.log('ABORT:' + e); }
+  try { await reader.read(); console.log('ABORT:read'); } catch (e) {
+    console.log('ABORT:' + (e instanceof DOMException) + ' ' + e.name + ' ' + (e === c.signal.reason));
+  }
+});
+var c2 = new AbortController(), why = { why: 'custom' };
+fetch('` + srv.URL + `/reason', { signal: c2.signal }).then(async function (res) {
+  var reader = res.body.getReader();
+  await reader.read();
+  c2.abort(why);
+  try { await reader.read(); } catch (e) { console.log('REASON:' + (e === why)); }
+  try { await reader.closed; } catch (e) { console.log('REASON:closed ' + (e === why)); }
 });
 fetch('` + srv.URL + `/cancel').then(async function (res) {
   var reader = res.body.getReader();
@@ -156,7 +168,9 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, "ABORT:Aborted", 3*time.Second)
+	waitLog(t, br, logs, "ABORT:true AbortError true", 3*time.Second)
+	waitLog(t, br, logs, "REASON:true", 3*time.Second)
+	waitLog(t, br, logs, "REASON:closed true", 3*time.Second)
 	waitLog(t, br, logs, "CANCEL:done=true", 3*time.Second)
 	waitLog(t, br, logs, "BREAK:locked=false", 3*time.Second)
 	for path, ch := range gone {
@@ -173,7 +187,7 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 // stream mode and through text().
 func TestFetchStreamBytesAndText(t *testing.T) {
 	const nbytes = 200 << 10
-	const text = "h€llo wörld 😀"
+	const text = "h\u20ACllo w\u00F6rld \U0001F600"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f := w.(http.Flusher)
 		switch r.URL.Path {
@@ -229,77 +243,147 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, `DECODE:["hi","h`+"�"+`i"]`, 3*time.Second)
+	waitLog(t, br, logs, `DECODE:["hi","h`+"\uFFFD"+`i"]`, 3*time.Second)
 	waitLog(t, br, logs, fmt.Sprintf("BYTES:%d bad=-1", nbytes), 5*time.Second)
 	waitLog(t, br, logs, fmt.Sprintf("BUF:%d true 1", nbytes), 5*time.Second)
 	waitLog(t, br, logs, "STREAMED:"+text, 5*time.Second)
 	waitLog(t, br, logs, "TEXT:"+text, 5*time.Second)
 }
 
-// TestFetchResponseBodyUsed: text()/json() read the body once however many of
-// them are called (as before streaming), and refuse a body a reader holds.
-func TestFetchResponseBodyUsed(t *testing.T) {
+// TestFetchResponseBody pins the body mixin: bodyUsed tracks the stream being
+// read (not merely locked), a body reads once (a second read, or one while a
+// reader holds it, rejects with a TypeError), and a null-body response (204,
+// or any reply to HEAD) has body null and reads as empty.
+func TestFetchResponseBody(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/empty" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		io.WriteString(w, `{"v":42}`)
 	}))
 	defer srv.Close()
 
 	script := readRealPrelude(t) + `
-fetch('` + srv.URL + `').then(function (res) {
+var base = '` + srv.URL + `';
+(async function () {
+  var res = await fetch(base);
+  var reader = res.body.getReader();
+  console.log('USED:' + res.bodyUsed + ' locked=' + res.body.locked);
+  await reader.read();
   console.log('USED:' + res.bodyUsed);
-  return res.json().then(function (a) {
-    return res.text().then(function (s) { console.log('USED:' + res.bodyUsed + ' ' + a.v + ' ' + s); });
-  });
-});
-fetch('` + srv.URL + `').then(function (res) {
-  res.body.getReader();
-  return res.text();
-}).catch(function (e) { console.log('LOCKED:' + e.message); });
+  reader.releaseLock();
+  try { await res.text(); } catch (e) { console.log('REREAD:' + e.name); }
+
+  var res2 = await fetch(base);
+  console.log('JSON:' + (await res2.json()).v + ' used=' + res2.bodyUsed);
+  try { await res2.json(); } catch (e) { console.log('TWICE:' + e.name); }
+
+  var res3 = await fetch(base);
+  console.log('BYTES:' + (await res3.bytes()).length);
+  var res4 = await fetch(base);
+  var buf = await res4.arrayBuffer();
+  console.log('BUFFER:' + (buf instanceof ArrayBuffer) + ' ' + buf.byteLength);
+
+  var none = await fetch(base + '/empty');
+  console.log('NULL:' + none.status + ' ' + (none.body === null) + ' ' + none.bodyUsed + ' [' + (await none.text()) + ']');
+  var head = await fetch(base, { method: 'HEAD' });
+  console.log('HEAD:' + (head.body === null) + ' ' + (await head.arrayBuffer()).byteLength);
+})().catch(function (e) { console.log('ERR:' + e); });
 function update(prev, current_time, initial_time) { return { lights: [] }; }
 `
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, "USED:false", 3*time.Second)
-	waitLog(t, br, logs, `USED:true 42 {"v":42}`, 3*time.Second)
-	waitLog(t, br, logs, "LOCKED:Body has already been consumed", 3*time.Second)
+	waitLog(t, br, logs, "USED:false locked=true", 3*time.Second)
+	waitLog(t, br, logs, "USED:true", 3*time.Second)
+	waitLog(t, br, logs, "REREAD:TypeError", 3*time.Second)
+	waitLog(t, br, logs, "JSON:42 used=true", 3*time.Second)
+	waitLog(t, br, logs, "TWICE:TypeError", 3*time.Second)
+	waitLog(t, br, logs, "BYTES:8", 3*time.Second)
+	waitLog(t, br, logs, "BUFFER:true 8", 3*time.Second)
+	waitLog(t, br, logs, "NULL:204 true false []", 3*time.Second)
+	waitLog(t, br, logs, "HEAD:true 0", 3*time.Second)
 }
 
-// TestFetchTextSizeCap: text() gives up on a body past 8 MiB, and closes it.
-func TestFetchTextSizeCap(t *testing.T) {
-	gone := make(chan struct{})
+// TestFetchStreamReaders covers the rest of what a body stream is: a BYOB
+// reader filling the caller's own buffer, tee() into two readable copies,
+// and pipeThrough(new TextDecoderStream()) for text, as an SSE reader would.
+func TestFetchStreamReaders(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer close(gone)
-		chunk := make([]byte, 64<<10)
-		for i := 0; i < 9<<4; i++ { // 9 MiB
+		for _, part := range []string{"data: h\xe2\x82", "\xac\n\n", "data: two\n\n"} {
+			io.WriteString(w, part)
+			w.(http.Flusher).Flush()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	script := readRealPrelude(t) + `
+var url = '` + srv.URL + `';
+(async function () {
+  var res = await fetch(url);
+  var reader = res.body.getReader({ mode: 'byob' });
+  var r = await reader.read(new Uint8Array(4));
+  console.log('BYOB:' + (reader instanceof ReadableStreamBYOBReader) + ' ' + r.value.byteLength + ' ' + new TextDecoder().decode(r.value));
+  await reader.cancel();
+
+  var res2 = await fetch(url);
+  var branches = res2.body.tee();
+  var texts = await Promise.all(branches.map(async function (b) {
+    var s = '', dec = new TextDecoder();
+    for await (var chunk of b) s += dec.decode(chunk, { stream: true });
+    return s + dec.decode();
+  }));
+  console.log('TEE:' + (texts[0] === texts[1]) + ' ' + JSON.stringify(texts[0]));
+
+  var res3 = await fetch(url);
+  var events = [], buf = '';
+  for await (var text of res3.body.pipeThrough(new TextDecoderStream())) {
+    buf += text;
+    for (var i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) events.push(buf.slice(6, i));
+  }
+  console.log('SSE:' + JSON.stringify(events));
+})().catch(function (e) { console.log('ERR:' + e); });
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	commit()
+	waitLog(t, br, logs, "BYOB:true 4 data", 3*time.Second)
+	waitLog(t, br, logs, "TEE:true \"data: h\u20AC\\n\\ndata: two\\n\\n\"", 3*time.Second) // JSON-escaped newlines
+	waitLog(t, br, logs, "SSE:[\"h\u20AC\",\"two\"]", 3*time.Second)
+}
+
+// TestFetchLargeBody: text() reads a body of any size (there is no cap past
+// the heap's).
+func TestFetchLargeBody(t *testing.T) {
+	const size = 9 << 20
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunk := []byte(strings.Repeat("x", 64<<10))
+		for n := 0; n < size; n += len(chunk) {
 			if _, err := w.Write(chunk); err != nil {
 				return
 			}
 		}
-		<-r.Context().Done()
 	}))
 	defer srv.Close()
 
 	script := readRealPrelude(t) + `
 fetch('` + srv.URL + `').then(function (res) { return res.text(); })
-  .then(function (s) { console.log('CAP:resolved ' + s.length); })
-  .catch(function (e) { console.log('CAP:' + e.message); });
+  .then(function (s) { console.log('LARGE:' + s.length); })
+  .catch(function (e) { console.log('LARGE:' + e); });
 function update(prev, current_time, initial_time) { return { lights: [] }; }
 `
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, "CAP:response body over 8 MiB", 5*time.Second)
-	select {
-	case <-gone:
-	case <-time.After(3 * time.Second):
-		t.Fatal("the connection stayed open after text() gave up")
-	}
+	waitLog(t, br, logs, fmt.Sprintf("LARGE:%d", size), 10*time.Second)
 }
 
-// TestFetchOpenLimit: past maxOpenFetches open bodies, fetch rejects until one
-// is cancelled.
-func TestFetchOpenLimit(t *testing.T) {
+// TestFetchQueuesPastOpenLimit: past maxOpenFetches open bodies, a fetch waits
+// for one to finish, as a browser waits for a connection, rather than failing.
+func TestFetchQueuesPastOpenLimit(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "x")
 		w.(http.Flusher).Flush()
@@ -308,31 +392,26 @@ func TestFetchOpenLimit(t *testing.T) {
 	defer srv.Close()
 
 	script := readRealPrelude(t) + fmt.Sprintf(`
-var held = [];
+var held = [], waited = false;
 for (var i = 0; i < %d; i++) {
   fetch('%s').then(function (res) { held.push(res); if (held.length === %d) more(); });
 }
 function more() {
-  fetch('%s').then(function () { console.log('LIMIT:over the limit resolved'); }, function (e) {
-    console.log('LIMIT:' + e);
-    held[0].body.cancel()
-      .then(function () { return fetch('%s'); })
-      .then(function () { console.log('LIMIT:after cancel ok'); },
-            function (e) { console.log('LIMIT:after cancel ' + e); });
-  });
+  fetch('%s').then(function () { console.log('QUEUE:resolved after cancel=' + waited); },
+                   function (e) { console.log('QUEUE:' + e); });
+  setTimeout(function () {
+    waited = true;
+    console.log('QUEUE:waiting');
+    held[0].body.cancel();
+  }, 300);
 }
 function update(prev, current_time, initial_time) { return { lights: [] }; }
-`, maxOpenFetches, srv.URL, maxOpenFetches, srv.URL, srv.URL)
+`, maxOpenFetches, srv.URL, maxOpenFetches, srv.URL)
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, fmt.Sprintf("LIMIT:fetch: %d fetches already open", maxOpenFetches), 5*time.Second)
-	waitLog(t, br, logs, "LIMIT:after cancel ok", 5*time.Second)
-	for _, m := range *logs {
-		if strings.Contains(m, "over the limit resolved") {
-			t.Fatal("a fetch past the open limit went through")
-		}
-	}
+	waitLog(t, br, logs, "QUEUE:waiting", 5*time.Second)
+	waitLog(t, br, logs, "QUEUE:resolved after cancel=true", 5*time.Second)
 }
 
 // TestReloadClosesOpenBodies: a body still open when the script reloads is
