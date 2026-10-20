@@ -516,7 +516,11 @@ setup();
 
 // TestFetchAbortAndJsonChain drives the real prelude from config/dev/prelude.js:
 // fetch + AbortController wired to the Go bridge, with the full browser chain
-// (async .json(), headers.get) and an in-flight abort that rejects the promise.
+// (async .json(), headers.get), and an abort after the response has settled,
+// which must not turn it into a rejection. (In-flight aborts are
+// TestFetchBodyErrorsReject and TestAbortSignalTimeout.) The abort used to sit
+// in a 1 ms timer racing the response, so the test failed whenever the
+// timer won.
 func TestFetchAbortAndJsonChain(t *testing.T) {
 	srvCh := make(chan string, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -540,15 +544,13 @@ function setup() {
     return res.json().then(function (data) {
       console.log('DATA:' + data.v);
       console.log('HDR:' + res.headers.get('X-Arclamp-Test'));
+      controller.abort();
+      setTimeout(function () { console.log('LATE_ABORT:done'); }, 50);
     });
-  }).catch(function (e) { console.log('ERR:' + e.message); });
-  setTimeout(function () {
-    controller.abort();
-  }, 1);
+  }).catch(function (e) { console.log('ERR:' + e); });
 }
 setup();
 `
-	// Script A: normal response resolution — json() and headers must work.
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
 	for i := 0; i < 6; i++ {
@@ -556,10 +558,60 @@ setup();
 	}
 	waitLog(t, br, logs, "DATA:42", 3*time.Second)
 	waitLog(t, br, logs, "HDR:present", 3*time.Second)
-	// Abort lands after the response settles; no ERR should appear.
+	waitLog(t, br, logs, "LATE_ABORT:done", 3*time.Second)
+	for _, m := range *logs {
+		if strings.Contains(m, "ERR:") {
+			t.Fatalf("a late abort rejected a settled fetch: %q", m)
+		}
+	}
 	select {
 	case <-srvCh:
 	default:
+		t.Fatal("server never saw the request")
+	}
+}
+
+// TestFetchBodyErrorsReject pins a body that fails partway (an abort or an
+// AbortSignal.timeout() while it downloads, or a server that hangs up early)
+// as a rejected fetch. It used to resolve ok with whatever bytes had arrived.
+func TestFetchBodyErrorsReject(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/stall": // headers and part of the body, then nothing more
+			io.WriteString(w, "partial")
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case "/cut": // promises 100 bytes, sends 7, hangs up
+			w.Header().Set("Content-Length", "100")
+			io.WriteString(w, "partial")
+		}
+	}))
+	defer srv.Close()
+
+	script := readRealPrelude(t) + `
+function probe(tag, path, opts) {
+  fetch('` + srv.URL + `' + path, opts)
+    .then(function (res) { return res.text(); })
+    .then(function (s) { console.log(tag + ':resolved ' + s); })
+    .catch(function (e) { console.log(tag + ':rejected ' + e); });
+}
+var c = new AbortController();
+probe('ABORT', '/stall', { signal: c.signal });
+setTimeout(function () { c.abort(); }, 200);
+probe('TIMEOUT', '/stall', { signal: AbortSignal.timeout(200) });
+probe('CUT', '/cut');
+function update(prev, current_time, initial_time) { return { lights: [] }; }
+`
+	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	defer inW.Close()
+	commit()
+	waitLog(t, br, logs, "ABORT:rejected Aborted", 3*time.Second)
+	waitLog(t, br, logs, "TIMEOUT:rejected Aborted", 3*time.Second)
+	waitLog(t, br, logs, "CUT:rejected", 3*time.Second)
+	for _, m := range *logs {
+		if strings.Contains(m, ":resolved") {
+			t.Fatalf("a failed body resolved: %q", m)
+		}
 	}
 }
 

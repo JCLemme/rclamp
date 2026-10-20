@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -122,7 +123,10 @@ type Runner struct {
 	// resolveFetch can deregister. Both live only on the V8 thread.
 	ctrlAbort map[int64]map[int64]context.CancelFunc
 	fetchCtrl map[int64]int64
-	abortFn   *v8.Function // shared `abort` method bound onto every controller
+	// inflight holds the cancel func of every unsettled fetch, so a script
+	// reload can cancel the old script's requests. V8 thread only.
+	inflight map[int64]context.CancelFunc
+	abortFn  *v8.Function // shared `abort` method bound onto every controller
 
 	// udpSockets maps socket key -> live socket. Owned by the V8 thread
 	// (bind/recv/send/close/closeAllUDP); the per-socket reader goroutine
@@ -133,6 +137,10 @@ type Runner struct {
 	tickRunning  atomic.Bool
 	tickDeadline atomic.Int64
 	watchStop    chan struct{}
+	// watchFired is set when watchLoop terminates execution. A terminated
+	// microtask checkpoint returns no error, so this is how drainMicrotasks
+	// learns the isolate is poisoned.
+	watchFired atomic.Bool
 
 	// stdinDone is closed by readLoop when stdin hits EOF, signalling Run to
 	// wind down so the orchestrator's graceful stop quits the process instead
@@ -213,6 +221,7 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		pending:    map[int64]*v8.PromiseResolver{},
 		ctrlAbort:  map[int64]map[int64]context.CancelFunc{},
 		fetchCtrl:  map[int64]int64{},
+		inflight:   map[int64]context.CancelFunc{},
 		udpSockets: map[int64]*udpSocket{},
 		startTime:  time.Now(),
 		watchStop:  make(chan struct{}),
@@ -381,7 +390,7 @@ func (r *Runner) Run() error {
 			latCount++
 		}
 
-		r.ctx.PerformMicrotaskCheckpoint()
+		r.drainMicrotasks(nil)
 		r.releaseRetired()
 		if r.passHook != nil {
 			r.passHook()
@@ -470,6 +479,9 @@ func (r *Runner) applyScript(raw []byte) {
 	// script bound so a hot reload re-runs setup and re-binds idempotently
 	// instead of double-binding (EADDRINUSE on the second bind).
 	r.closeAllUDP()
+	// Likewise its timers and fetches: none of the old script's code may run
+	// once the new one is in.
+	r.dropAsync()
 	script, initial, ok := parseScriptPayload(raw)
 	if !ok {
 		r.failStatus("setup", fmt.Errorf("malformed SET_SCRIPT payload"))
@@ -577,7 +589,8 @@ func (r *Runner) logErrorf(f string, a ...any) {
 }
 
 // watchLoop terminates any V8 execution that exceeds the armed deadline
-// (update(), a timer callback, or top-level setup). It owns a single timer of
+// (update(), a timer callback, top-level setup, or a microtask checkpoint),
+// and records that it did in watchFired. It owns a single timer of
 // its own and reads the current deadline from an atomic the Run loop
 // publishes, so no Stop/Reset ever races a concurrent receive (the old shared
 // tickTimer violated the go time.Timer contract). It shares the isolate with
@@ -602,6 +615,7 @@ func (r *Runner) watchLoop() {
 		if r.tickRunning.Load() {
 			wait = time.Until(time.Unix(0, r.tickDeadline.Load()))
 			if wait <= 0 {
+				r.watchFired.Store(true)
 				r.iso.TerminateExecution()
 				wait = time.Millisecond // execution should unwind shortly
 			}
@@ -766,11 +780,52 @@ func (r *Runner) updateFailure(err error) {
 // rather than hanging on the dead isolate.
 func (r *Runner) poisonIfTerminated(err error) {
 	if msg := err.Error(); strings.HasPrefix(msg, "ExecutionTerminated") || r.iso.IsExecutionTerminating() {
-		select {
-		case <-r.terminated:
-		default:
-			close(r.terminated)
-		}
+		r.poison()
+	}
+}
+
+// poison signals Run to wind down so the orchestrator respawns the process.
+func (r *Runner) poison() {
+	select {
+	case <-r.terminated:
+	default:
+		close(r.terminated)
+	}
+}
+
+func (r *Runner) poisoned() bool {
+	select {
+	case <-r.terminated:
+		return true
+	default:
+		return false
+	}
+}
+
+// drainMicrotasks runs settle (nil, or a promise Resolve/Reject from the
+// loop) and then the queued promise continuations (.then callbacks, code
+// after an await), all under the watchdog: they're shader code as much as
+// update() is, and unarmed, one that never returned spun the Run loop until
+// the orchestrator gave up on the heartbeat. settle belongs inside: under
+// V8's default microtask policy the continuations a Resolve releases run as
+// it returns, before any checkpoint. A terminated checkpoint returns no
+// error, so watchFired is what says the isolate is now poisoned. Only for the
+// loop's own calls: inside a JS call it would re-arm with a fresh deadline
+// and then disarm the caller.
+func (r *Runner) drainMicrotasks(settle func()) {
+	if r.poisoned() {
+		return // no more JS on a poisoned isolate
+	}
+	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+	r.tickRunning.Store(true)
+	if settle != nil {
+		settle()
+	}
+	r.ctx.PerformMicrotaskCheckpoint()
+	r.tickRunning.Store(false)
+	if r.watchFired.Load() || r.iso.IsExecutionTerminating() {
+		r.logErrorf("promise continuation ran past %v; terminated", UpdateDeadline)
+		r.poison()
 	}
 }
 
@@ -854,10 +909,10 @@ func (r *Runner) scheduleTimer(period time.Duration, fn *v8.Function, interval b
 // runDueTimers fires every timer due at or before `now` in FIFO (at, id)
 // order, with a microtask checkpoint after each callback — the browser's
 // task-then-microtasks ordering, so a timer resolving a promise observes it in
-// the *next* timer's callback. The watchdog is armed around each call, and a
-// callback exception is logged without killing the shader.
+// the *next* timer's callback. The watchdog is armed around each call and its
+// microtasks, and a callback exception is logged without killing the shader.
 func (r *Runner) runDueTimers(now time.Time) {
-	for r.timers.Len() > 0 {
+	for r.timers.Len() > 0 && !r.poisoned() {
 		top := r.timers[0]
 		if top.at.After(now) {
 			break
@@ -880,11 +935,11 @@ func (r *Runner) runDueTimers(now time.Time) {
 		res, err := top.fn.Call(r.global, argptr...)
 		r.tickRunning.Store(false)
 		r.retire(res)
-		r.ctx.PerformMicrotaskCheckpoint()
-		r.firing = nil
 		if err != nil {
-			r.timerError(err)
+			r.timerError(err) // first, so a killed callback isn't blamed on its microtasks
 		}
+		r.drainMicrotasks(nil)
+		r.firing = nil
 		if top.period > 0 {
 			// An interval keeps its function and args for the next fire.
 			top.at = now.Add(top.period)
@@ -929,6 +984,29 @@ func (r *Runner) clearTimer(id int64) {
 	}
 }
 
+// dropAsync forgets the previous script's async work on a reload, as
+// closeAllUDP does its sockets: its timers are cleared and its in-flight
+// fetches cancelled with their promises left unsettled, so none of its code
+// runs again. A cancelled fetch's result still arrives on fetchCh, where
+// resolveFetch finds no resolver and drops it.
+func (r *Runner) dropAsync() {
+	for _, e := range r.timers {
+		e.release()
+	}
+	r.timers = timerHeap{}
+	clear(r.timerIdx)
+	for id, res := range r.pending {
+		r.retire(res.Value)
+		delete(r.pending, id)
+	}
+	for _, cancel := range r.inflight {
+		cancel()
+	}
+	clear(r.inflight)
+	clear(r.ctrlAbort)
+	clear(r.fetchCtrl)
+}
+
 // --- fetch bridge ---
 
 // resolveFetch settles the promise for a completed/aborted/failed fetch on the
@@ -947,10 +1025,11 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 		}
 		delete(r.fetchCtrl, fr.id)
 	}
+	delete(r.inflight, fr.id)
 	res := r.pending[fr.id]
 	delete(r.pending, fr.id)
 	if res == nil {
-		return
+		return // dropped by a script reload
 	}
 	// The resolver and the response are settled here and needed no longer;
 	// held, they'd pin every response body until the process exits. The
@@ -963,8 +1042,7 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 		}
 		errVal, _ := v8.NewValue(r.iso, msg)
 		r.retire(errVal)
-		res.Reject(errVal)
-		r.ctx.PerformMicrotaskCheckpoint()
+		r.drainMicrotasks(func() { res.Reject(errVal) })
 		return
 	}
 	body, _ := json.Marshal(map[string]any{
@@ -976,9 +1054,10 @@ func (r *Runner) resolveFetch(fr fetchResult) {
 	obj, err := v8.JSONParse(r.ctx, string(body))
 	if err == nil {
 		r.retire(obj)
-		res.Resolve(obj)
+		r.drainMicrotasks(func() { res.Resolve(obj) })
+		return
 	}
-	r.ctx.PerformMicrotaskCheckpoint()
+	r.drainMicrotasks(nil)
 }
 
 // fetchCallback starts an HTTP request on a worker and returns a promise;
@@ -1031,15 +1110,16 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 	}
 	id := r.fetchSeq.Add(1)
 	r.pending[id] = res
-	var fetchCtx context.Context = context.Background()
-	var cancel context.CancelFunc
+	// Every fetch can be cancelled: by its AbortController, its
+	// AbortSignal.timeout(), or a script reload (dropAsync).
+	fetchCtx, cancel := context.WithCancel(context.Background())
+	r.inflight[id] = cancel
 	if signalKey != 0 {
 		m, ok := r.ctrlAbort[signalKey]
 		if !ok {
 			m = map[int64]context.CancelFunc{}
 			r.ctrlAbort[signalKey] = m
 		}
-		fetchCtx, cancel = context.WithCancel(context.Background())
 		m[id] = cancel
 		r.fetchCtrl[id] = signalKey
 	} else if timeoutMS > 0 {
@@ -1047,20 +1127,19 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		// context, so a timeout reads exactly like abort() (promise rejects
 		// "Aborted"). The controller registration stays untouched, so
 		// resolveFetch's deregistration cleans it up.
-		fetchCtx, cancel = context.WithCancel(context.Background())
-		ms := timeoutMS
-		go func(cancelfn context.CancelFunc, ms int64) {
+		go func(ms int64) {
 			t := time.NewTimer(time.Duration(ms) * time.Millisecond)
 			defer t.Stop()
-			<-t.C
-			cancelfn()
-		}(cancel, ms)
+			select {
+			case <-t.C:
+				cancel()
+			case <-fetchCtx.Done(): // finished, aborted or dropped first
+			}
+		}(timeoutMS)
 	}
 	client := &http.Client{Timeout: FetchTimeout}
-	go func(id int64, cancel context.CancelFunc) {
-		if cancel != nil {
-			defer cancel() // release the context if the worker outlives Do()
-		}
+	go func(id int64) {
+		defer cancel() // release the context once the worker is done
 		req, err := http.NewRequestWithContext(fetchCtx, method, url, strings.NewReader(body))
 		fr := fetchResult{id: id}
 		if err != nil {
@@ -1073,21 +1152,18 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				fr.aborted = true
-			} else if errors.Is(err, context.DeadlineExceeded) {
-				fr.errMsg = "fetch timeout"
-			} else {
-				fr.errMsg = err.Error()
-			}
-			if fr.aborted {
-				fr.errMsg = "Aborted"
-			}
+			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
 			r.fetchCh <- fr
 			return
 		}
 		defer resp.Body.Close()
-		b, _ := io.ReadAll(resp.Body)
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			// A body that fails partway is a failed fetch, not a short one.
+			fr.errMsg, fr.aborted = fetchError(fetchCtx, err)
+			r.fetchCh <- fr
+			return
+		}
 		fr.status = resp.StatusCode
 		fr.body = string(b)
 		hdrs := make(map[string]string, len(resp.Header))
@@ -1101,8 +1177,24 @@ func (r *Runner) fetchCallback(info *v8.FunctionCallbackInfo) (*v8.Value, error)
 		}
 		fr.headers = hdrs
 		r.fetchCh <- fr
-	}(id, cancel)
+	}(id)
 	return res.GetPromise().Value, nil
+}
+
+// fetchError is what a fetch rejects with when its request or its body fails:
+// "Aborted" once its context is cancelled (abort(), AbortSignal.timeout(), a
+// reload), "fetch timeout" when the FetchTimeout backstop expires, else the
+// error itself.
+func fetchError(ctx context.Context, err error) (msg string, aborted bool) {
+	var ne net.Error
+	switch {
+	case ctx.Err() != nil || errors.Is(err, context.Canceled):
+		return "Aborted", true
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+		return "fetch timeout", false
+	default:
+		return err.Error(), false
+	}
 }
 
 // rejectWithError settles a fresh-created promise with an error immediately,
