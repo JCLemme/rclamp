@@ -1,0 +1,86 @@
+{
+  "dom/events/EventTarget-removeEventListener.any.js": {
+    "removing a null event listener should succeed": "the sandbox's global object isn't an EventTarget (it isn't a window or a worker)"
+  },
+  "encoding/encodeInto.any.js": {
+    "Invalid encodeInto() destination: Float16Array, backed by: ArrayBuffer": "needs Float16Array, which this V8 (v8go 0.34) doesn't have",
+    "Invalid encodeInto() destination: Float16Array, backed by: SharedArrayBuffer": "needs Float16Array, which this V8 (v8go 0.34) doesn't have",
+    "encodeInto() and a detached output buffer": "needs MessageChannel (HTML messaging), which the sandbox doesn't have"
+  },
+  "encoding/replacement-encodings.any.js": {
+    "csiso2022kr - empty input decodes to empty output.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "csiso2022kr - non-empty input decodes to one replacement character.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "hz-gb-2312 - empty input decodes to empty output.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "hz-gb-2312 - non-empty input decodes to one replacement character.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "iso-2022-cn - empty input decodes to empty output.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "iso-2022-cn - non-empty input decodes to one replacement character.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "iso-2022-cn-ext - empty input decodes to empty output.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "iso-2022-cn-ext - non-empty input decodes to one replacement character.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "iso-2022-kr - empty input decodes to empty output.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "iso-2022-kr - non-empty input decodes to one replacement character.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "replacement - empty input decodes to empty output.": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "replacement - non-empty input decodes to one replacement character.": "needs XMLHttpRequest, which the sandbox doesn't have"
+  },
+  "encoding/streams/decode-utf8.any.js": {
+    "decoding a transferred ArrayBuffer chunk should give no output": "needs MessageChannel (HTML messaging), which the sandbox doesn't have",
+    "decoding a transferred Uint8Array chunk should give no output": "needs MessageChannel (HTML messaging), which the sandbox doesn't have"
+  },
+  "encoding/textdecoder-mistakes.any.js": {
+    "fatal stream: utf-8": "expects the bytes left in the I/O queue after a fatal error to be dropped; the Encoding Standard as written keeps them, and this decoder follows it (open: whatwg/encoding#358, #359)"
+  },
+  "encoding/unsupported-encodings.any.js": {
+    "UTF-32 with BOM should decode as UTF-16LE": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "UTF-32 with no BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "UTF-32LE with BOM should decode as UTF-16LE": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "UTF-32LE with no BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "UTF-32be with BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "UTF-32be with no BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "UTF-7 should not be supported": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-32 with BOM should decode as UTF-16LE": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-32 with no BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-32be with BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-32be with no BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-32le with BOM should decode as UTF-16LE": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-32le with no BOM should decode as UTF-8": "needs XMLHttpRequest, which the sandbox doesn't have",
+    "utf-7 should not be supported": "needs XMLHttpRequest, which the sandbox doesn't have"
+  },
+  "streams/piping/general-addition.any.js": {
+    "enqueue() must not synchronously call write algorithm": "web-streams-polyfill 4.3.0's pipeTo runs the write synchronously when a chunk is enqueued"
+  },
+  "streams/readable-byte-streams/enqueue-with-detached-buffer.any.js": {
+    "enqueue after detaching byobRequest.view.buffer should throw": "needs structuredClone (HTML), which the sandbox doesn't have"
+  },
+  "streams/readable-byte-streams/general.any.js": {
+    "ReadableStream with byte source: read(view), then respondWithNewView() with a transferred ArrayBuffer": "needs structuredClone (HTML), which the sandbox doesn't have",
+    "ReadableStream with byte source: respondWithNewView() with a transferred non-zero-length view (in the readable state)": "needs structuredClone (HTML), which the sandbox doesn't have",
+    "ReadableStream with byte source: respondWithNewView() with a transferred zero-length view (in the closed state)": "needs structuredClone (HTML), which the sandbox doesn't have"
+  },
+  "streams/readable-byte-streams/read-min.any.js": {
+    "ReadableStream with byte source: read({ min }), then respondWithNewView() with a transferred ArrayBuffer": "needs structuredClone (HTML), which the sandbox doesn't have"
+  },
+  "streams/readable-streams/owning-type-message-port.tentative.any.js": {
+    "Second branch of owning ReadableStream tee should end up into errors with transfer only values": "needs MessageChannel (HTML messaging), which the sandbox doesn't have",
+    "Transferred MessageChannel works as expected": "needs MessageChannel (HTML messaging), which the sandbox doesn't have"
+  },
+  "streams/readable-streams/owning-type-video-frame.tentative.any.js": {
+    "ReadableStream of type owning should clone JS Objects with serializables when teeing": "needs VideoFrame (WebCodecs), which the sandbox doesn't have",
+    "ReadableStream of type owning should clone serializable objects when teeing": "needs VideoFrame (WebCodecs), which the sandbox doesn't have",
+    "ReadableStream of type owning should close serialized chunks": "needs VideoFrame (WebCodecs), which the sandbox doesn't have",
+    "ReadableStream of type owning should error when trying to enqueue not serializable values": "needs VideoFrame (WebCodecs), which the sandbox doesn't have",
+    "ReadableStream of type owning should transfer JS chunks with transferred values": "needs VideoFrame (WebCodecs), which the sandbox doesn't have"
+  },
+  "streams/readable-streams/owning-type.tentative.any.js": {
+    "ReadableStream can be constructed with owning type": "the tentative 'owning' ReadableStream type, which isn't in the Streams Standard yet or in the polyfill",
+    "ReadableStream of type owning should call start with a ReadableStreamDefaultController": "the tentative 'owning' ReadableStream type, which isn't in the Streams Standard yet or in the polyfill",
+    "ReadableStream of type owning should transfer enqueued chunks": "the tentative 'owning' ReadableStream type, which isn't in the Streams Standard yet or in the polyfill",
+    "ReadableStream should be able to call enqueue with an empty transfer list": "the tentative 'owning' ReadableStream type, which isn't in the Streams Standard yet or in the polyfill",
+    "ReadableStream should check transfer parameter": "the tentative 'owning' ReadableStream type, which isn't in the Streams Standard yet or in the polyfill"
+  },
+  "webidl/ecmascript-binding/es-exceptions/DOMException-stack-accessor.any.js": {
+    "DOMException instance does not have an own stack property": "needs the Error.prototype.stack accessor (TC39 proposal), which this V8 doesn't have: V8 gives every error an own stack property",
+    "Error.prototype.stack getter works on DOMException instances": "needs the Error.prototype.stack accessor (TC39 proposal), which this V8 doesn't have: V8 gives every error an own stack property",
+    "Error.prototype.stack is an accessor property with correct attributes": "needs the Error.prototype.stack accessor (TC39 proposal), which this V8 doesn't have: V8 gives every error an own stack property",
+    "Error.prototype.stack setter ignores Error.prototype itself": "needs the Error.prototype.stack accessor (TC39 proposal), which this V8 doesn't have: V8 gives every error an own stack property",
+    "Error.prototype.stack setter installs own data property on DOMException instances": "needs the Error.prototype.stack accessor (TC39 proposal), which this V8 doesn't have: V8 gives every error an own stack property"
+  }
+}

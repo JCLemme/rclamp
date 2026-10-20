@@ -85,6 +85,9 @@ type Runner struct {
 	// passHook, when set (tests only), runs on the V8 thread at the end of
 	// every Run pass, after releaseRetired.
 	passHook func()
+	// jsDeadline, when set (tests only), is the watchdog's deadline for every
+	// run of JS, in place of SetupDeadline, UpdateDeadline and EvalDeadline.
+	jsDeadline time.Duration
 	// typeErrorCtor is the context's own TypeError, fetched before any shader
 	// runs: bridges throw errors made with it (typeError).
 	typeErrorCtor *v8.Function
@@ -286,6 +289,14 @@ func (r *Runner) typeError(msg string) *v8.Exception {
 		}
 	}
 	return v8.NewTypeError(r.iso, msg)
+}
+
+// limit is the watchdog deadline for a run of JS whose usual deadline is d.
+func (r *Runner) limit(d time.Duration) time.Duration {
+	if r.jsDeadline > 0 {
+		return r.jsDeadline
+	}
+	return d
 }
 
 // plain adapts a callback that can't throw to bridge's signature.
@@ -524,7 +535,7 @@ func (r *Runner) applyScript(raw []byte) {
 	// Top-level setup is watchdog-covered too: a shader that hangs in
 	// prelude+setup gets terminated instead of wedging the process.
 	r.tickRunning.Store(true)
-	r.tickDeadline.Store(time.Now().Add(SetupDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(SetupDeadline)).UnixNano())
 	res, err := us.Run(r.ctx)
 	r.tickRunning.Store(false)
 	r.retire(res)
@@ -700,7 +711,7 @@ func (r *Runner) tick(now time.Time) {
 	defer initVal.Release()
 
 	r.tickRunning.Store(true)
-	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(UpdateDeadline)).UnixNano())
 	resVal, err := r.updateFn.Call(r.global, prevVal, curVal, initVal)
 	r.tickRunning.Store(false)
 	if err != nil {
@@ -845,7 +856,7 @@ func (r *Runner) drainMicrotasks(settle func()) {
 	if r.poisoned() {
 		return // no more JS on a poisoned isolate
 	}
-	r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(UpdateDeadline)).UnixNano())
 	r.tickRunning.Store(true)
 	if settle != nil {
 		settle()
@@ -878,7 +889,7 @@ type evalReq struct {
 // keeps running. Only a watchdog/heap termination kills the process.
 func (r *Runner) runEval(ev evalReq) {
 	r.tickRunning.Store(true)
-	r.tickDeadline.Store(time.Now().Add(EvalDeadline).UnixNano())
+	r.tickDeadline.Store(time.Now().Add(r.limit(EvalDeadline)).UnixNano())
 	val, err := r.ctx.RunScript(ev.code, "eval.js")
 	r.tickRunning.Store(false)
 	if err != nil {
@@ -952,7 +963,7 @@ func (r *Runner) runDueTimers(now time.Time) {
 			continue
 		}
 		r.tickRunning.Store(true)
-		r.tickDeadline.Store(time.Now().Add(UpdateDeadline).UnixNano())
+		r.tickDeadline.Store(time.Now().Add(r.limit(UpdateDeadline)).UnixNano())
 		var argptr []v8.Valuer
 		if len(top.args) > 0 {
 			argptr = make([]v8.Valuer, len(top.args))
