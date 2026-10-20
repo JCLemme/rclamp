@@ -244,13 +244,27 @@ Request:
 |---|---|---|---|
 | `type` | string | yes | `"js"` only (the only creatable type today; anything else → `400 bad_type`) |
 | `script` | string | yes | compiled by the sandbox (`--check`) before acceptance |
-| `position` | `int` \| `"top"` \| `"bottom"` \| `null` | no | default `"bottom"` |
+| `position` | `int` \| `"top"` \| `"bottom"` \| `{"after": <id>}` \| `{"before": <id>}` \| `null` | no | default `"bottom"` |
 | `mask` | int[] | no | light ids the shader may not change, as `POST /v1/shader/{id}/mask` takes them; default none (`[]` and `null` are none too) |
 | `muted` | bool | no | start muted, as `POST /v1/shader/{id}/muted`; default `false` |
 
-Position semantics: `"top"` inserts at index 1 (immediately after roomtone); `"bottom"`
-and any unrecognized string append at the end; integers are clamped to `[1, len(scene)]`
-(0 behaves as 1).
+Position semantics, in render order. Shaders render in scene order, `position` 1 first, each
+taking the output of the one before it as its input, so a shader overrides every shader
+before it wherever it changes a light.
+
+- `"top"` inserts at index 1, immediately after the roomtone: it renders first, and every
+  other shader overrides it. `"bottom"`, `null`, and any unrecognized string append at the
+  end: it renders last, and overrides the rest. Integers are clamped to `[1, len(scene)]`
+  (0 behaves as 1).
+- `{"after": <id>}` puts it right after shader `<id>`: it renders next, takes that shader's
+  output as its input, and overrides it. `{"after": 0}` is `"top"`.
+- `{"before": <id>}` puts it right before shader `<id>`, which then renders next, takes this
+  one's output, and overrides it. Nothing goes before the roomtone (`{"before": 0}` is
+  `400`).
+- An anchor that isn't in the scene is `404 not_found` (`no such shader 9 to put it
+  after`). An object that's anything but one `after` or one `before` is `400 bad_body`,
+  unlike an unrecognized string: it's an anchor gone wrong, and the bottom would be the
+  worst guess.
 
 `mask` and `muted` are in place before the shader's sandbox starts, so its very first frame
 honors them. Creating it and then masking or muting it leaves a moment, between the
@@ -263,7 +277,8 @@ creates the shader unmasked and unmuted: check `mask` and `muted` in the respons
 | `201` | `ShaderDescriptor` of the new node |
 | `400` | `bad_type` — `type` missing or not `"js"` |
 | `400` | `js_compile` — script failed sandbox compile |
-| `400` | `bad_body` — malformed JSON, or `mask` names a light that doesn't exist |
+| `400` | `bad_body` — malformed JSON, `mask` names a light that doesn't exist, or a bad `position` (above) |
+| `404` | `not_found` — `position`'s anchor isn't in the scene |
 | `413` | `too_large` — body > 256 KiB |
 | `500` | `internal` |
 
@@ -349,16 +364,22 @@ starts every Lemtone light at exactly 3000 K, brightness 0.7 (700 lm), fidelity 
 
 #### POST `/v1/shader/{id}/position`
 
-Move a shader to an absolute position. Request/`position` rules as in §4.1 create.
+Move a shader to an absolute position, or right after or right before another shader.
+Request/`position` rules as in §4.1 create (an integer is clamped to `[1, len(scene) - 1]`).
 
 ```json
 { "position": 2 }
 ```
 
+```json
+{ "position": { "after": 5 } }
+```
+
 | Status | Body |
 |---|---|
 | `204` | — |
-| `404` | `not_found` |
+| `400` | `bad_body` — a bad `position`, or one that puts it before the roomtone or by itself |
+| `404` | `not_found` — "no such shader", or `position`'s anchor isn't in the scene |
 | `409` | `roomtone` — "roomtone position is fixed" |
 
 #### POST `/v1/shader/{id}/muted`
@@ -674,7 +695,7 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 
 | Status | Code | Trigger |
 |---|---|---|
-| `400` | `bad_body` | malformed JSON; missing required field (`muted`, `mask`); `mask` names an unknown light |
+| `400` | `bad_body` | malformed JSON; missing required field (`muted`, `mask`); `mask` names an unknown light; a bad `position` |
 | `400` | `js_compile` | script failed sandbox `--check` compile |
 | `400` | `bad_template` | roomtone PUT names an unknown light id or channel |
 | `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
@@ -682,7 +703,7 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `400` | `bad_include` | `/v1/scene/ws?include=` names something other than `frames` and `touched`, or nothing |
 | `401` | `unauthorized` | missing / unrecognized token |
 | `403` | `forbidden` | action requires `mint` permission |
-| `404` | `not_found` | unknown shader / token / non-numeric shader id |
+| `404` | `not_found` | unknown shader / token / non-numeric shader id; a `position`'s anchor |
 | `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval/logs) |
 | `409` | `no_sandbox` | `POST /eval` on a shader with no live sandbox |
 | `413` | `too_large` | request body > 256 KiB |
@@ -697,7 +718,8 @@ Limits & resilience notes:
   into a partial decode.
 - Script compile check is bounded at **5 s**; a hung/absent check binary is treated as a
   best-effort accept — the runtime watchdog, not the pre-check, is the trust boundary.
-- Positions: integers are clamped; `0` behaves as `"top"`; unrecognized strings behave
+- Positions: integers are clamped; `0` behaves as `"top"`; an object must be one `after`
+  or one `before` anchor; unrecognized strings behave
   as `"bottom"`.
 
 ---

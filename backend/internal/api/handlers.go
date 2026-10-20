@@ -33,7 +33,7 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Type     string          `json:"type"`
 		Script   string          `json:"script"`
-		Position json.RawMessage `json:"position"` // null | int | "top" | "bottom"
+		Position json.RawMessage `json:"position"` // null | int | "top" | "bottom" | {"after"|"before": id}
 		// Optional: the shader starts with them, from its first frame,
 		// instead of being masked or muted a moment after it starts. Left
 		// out, it's unmasked and unmuted.
@@ -55,26 +55,21 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
 		return
 	}
+	place, err := parsePlace(body.Position)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
+		return
+	}
 	if err := s.validateScript(r, body.Script); err != nil {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
-	pos := parsePosition(body.Position, s.mgr.Len())
-	sid, err := s.mgr.AddShader(body.Type, body.Script, pos, id.Name(), scene.Initial{Mask: body.Mask, Muted: body.Muted})
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+	res, ok := s.applyOne(w, id, scene.Op{Kind: scene.OpCreate, Script: body.Script, Place: place,
+		Initial: scene.Initial{Mask: body.Mask, Muted: body.Muted}})
+	if !ok {
 		return
 	}
-	d, _ := s.mgr.GetShader(sid)
-	s.auditLine(id, "scene.create", map[string]any{"shader_id": sid})
-	// Audited as if masked and muted just after: the same lines those
-	// endpoints write.
-	if len(body.Mask) > 0 {
-		s.auditLine(id, "shader.mask", map[string]any{"shader_id": sid, "lights": len(body.Mask)})
-	}
-	if body.Muted {
-		s.auditLine(id, "shader.mute", map[string]any{"shader_id": sid})
-	}
+	d, _ := res.Shader(res.Ops[0].ID)
 	writeJSON(w, http.StatusCreated, d)
 }
 
@@ -111,11 +106,11 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 		// template — an empty PUT (or one naming no lights) changes nothing,
 		// so it can never darken the room by accident; a PUT naming one light
 		// leaves every other light exactly as it was.
-		s.mgr.RoomTone().Merge(&tpl)
-		if len(tpl.Lights) > 0 {
-			s.auditLine(actor, "roomtone.set", map[string]any{})
+		res, ok := s.applyOne(w, actor, scene.Op{Kind: scene.OpRoomtone, Template: &tpl})
+		if !ok {
+			return
 		}
-		d, _ := s.mgr.GetShader(0)
+		d, _ := res.Shader(0)
 		writeJSON(w, http.StatusOK, d)
 		return
 	}
@@ -130,12 +125,11 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
-	if !s.mgr.SetScript(idn, body.Script, actor.Name()) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+	res, ok := s.applyOne(w, actor, scene.Op{Kind: scene.OpScript, Shader: scene.Target{ID: idn}, Script: body.Script})
+	if !ok {
 		return
 	}
-	s.auditLine(actor, "shader.put", map[string]any{"shader_id": idn})
-	d, _ := s.mgr.GetShader(idn)
+	d, _ := res.Shader(idn)
 	writeJSON(w, http.StatusOK, d)
 }
 
@@ -149,11 +143,9 @@ func (s *Server) deleteShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "roomtone", "roomtone cannot be deleted")
 		return
 	}
-	if !s.mgr.DeleteShader(idn) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+	if _, ok := s.applyOne(w, actor, scene.Op{Kind: scene.OpDelete, Shader: scene.Target{ID: idn}}); !ok {
 		return
 	}
-	s.auditLine(actor, "shader.delete", map[string]any{"shader_id": idn})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -174,17 +166,14 @@ func (s *Server) moveShader(w http.ResponseWriter, r *http.Request) {
 		s.bodyErr(w, err)
 		return
 	}
-	pos := parsePosition(body.Position, s.mgr.Len())
-	oldPos, newPos, ok := s.mgr.MoveShader(idn, pos)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+	place, err := parsePlace(body.Position)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
 		return
 	}
-	s.auditLine(actor, "shader.move", map[string]any{
-		"shader_id": idn,
-		"from":      strconv.Itoa(oldPos),
-		"to":        strconv.Itoa(newPos),
-	})
+	if _, ok := s.applyOne(w, actor, scene.Op{Kind: scene.OpMove, Shader: scene.Target{ID: idn}, Place: place}); !ok {
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -209,14 +198,8 @@ func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_body", "muted required")
 		return
 	}
-	if !s.mgr.SetMuted(idn, *body.Muted) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+	if _, ok := s.applyOne(w, actor, scene.Op{Kind: scene.OpMuted, Shader: scene.Target{ID: idn}, Muted: *body.Muted}); !ok {
 		return
-	}
-	if *body.Muted {
-		s.auditLine(actor, "shader.mute", map[string]any{"shader_id": idn})
-	} else {
-		s.auditLine(actor, "shader.unmute", map[string]any{"shader_id": idn})
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -248,11 +231,9 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
 		return
 	}
-	if !s.mgr.SetMask(idn, *body.Mask) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
+	if _, ok := s.applyOne(w, actor, scene.Op{Kind: scene.OpMask, Shader: scene.Target{ID: idn}, Mask: *body.Mask}); !ok {
 		return
 	}
-	s.auditLine(actor, "shader.mask", map[string]any{"shader_id": idn, "lights": len(*body.Mask)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -399,6 +380,60 @@ func parsePosition(raw json.RawMessage, maxPos int) int {
 	default:
 		return maxPos
 	}
+}
+
+// errPosition is how a position that's an object, but not an anchor, is
+// refused.
+var errPosition = errors.New(`position must be an index, "top", "bottom", {"after": <shader>} or {"before": <shader>}`)
+
+// parsePlace maps a create's or a move's position to a scene.Place: what
+// parsePosition takes (with scene.Bottom for the end, so it's resolved
+// under the scene lock), or {"after": <shader>} or {"before": <shader>} to
+// put it right after or right before that shader in render order, the
+// shader named as parseTarget reads one. Any other object is refused,
+// unlike an unknown string: it's an anchor gone wrong, and the bottom (the
+// shader rendered last, overriding the rest) would be the worst guess.
+func parsePlace(raw json.RawMessage) (scene.Place, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return scene.Place{Index: parsePosition(raw, scene.Bottom)}, nil
+	}
+	var anchor map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &anchor); err != nil || len(anchor) != 1 {
+		return scene.Place{}, errPosition
+	}
+	for side, by := range anchor {
+		if side != "after" && side != "before" {
+			return scene.Place{}, errPosition
+		}
+		t, err := parseTarget(by)
+		if err != nil {
+			return scene.Place{}, fmt.Errorf("position's %q %v", side, err)
+		}
+		if side == "after" {
+			return scene.Place{After: &t}, nil
+		}
+		return scene.Place{Before: &t}, nil
+	}
+	return scene.Place{}, errPosition
+}
+
+// parseTarget reads a shader named in a batch op or a position: its id, or
+// the ref of a create earlier in the same batch.
+func parseTarget(raw json.RawMessage) (scene.Target, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || string(raw) == "null" {
+		return scene.Target{}, errors.New("required")
+	}
+	var id int64
+	if err := json.Unmarshal(raw, &id); err == nil {
+		return scene.Target{ID: id}, nil
+	}
+	var ref string
+	if err := json.Unmarshal(raw, &ref); err == nil && ref != "" {
+		return scene.Target{Ref: ref}, nil
+	}
+	return scene.Target{}, errors.New("must be a shader id, or the ref of a create before it in the batch")
 }
 
 // errBodyTooLarge rejects a request body past the §10.1 256 KiB cap without

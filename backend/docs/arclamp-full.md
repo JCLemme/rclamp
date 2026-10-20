@@ -900,7 +900,7 @@ POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <
 GET    /v1/shader/{id}      → shader descriptor
 PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
 DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)
-POST   /v1/shader/{id}/position  body: {"position": <int|"top"|"bottom">}
+POST   /v1/shader/{id}/position  body: {"position": <int|"top"|"bottom"|{"after": id}|{"before": id}>}
 POST   /v1/shader/{id}/muted     body: {"muted": bool}   (id=0 → 409)
 POST   /v1/shader/{id}/eval      body: {"code": "…"} → statement runs in the shader's live sandbox
                                  context; 200 {"ok", "result"|"error"} or 409 no_sandbox/503 busy/504 timeout
