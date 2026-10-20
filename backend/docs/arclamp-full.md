@@ -895,7 +895,8 @@ patterns.
 ```
 GET    /v1/scene            → ordered list of shader descriptors + each's state
 DELETE /v1/scene            → remove all shaders except roomtone (restore blank default)
-POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <pos|null> }  → shader obj
+POST   /v1/scene/shader     body: { "type": "js", "script": "…", "position": <pos|null>,
+                                    "mask"?: [<light id>…], "muted"?: bool }  → shader obj
 GET    /v1/shader/{id}      → shader descriptor
 PUT    /v1/shader/{id}      body: { "script": … } | (id=0) roomtone template
 DELETE /v1/shader/{id}      → remove (roomtone id=0 → 409)

@@ -34,6 +34,11 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		Type     string          `json:"type"`
 		Script   string          `json:"script"`
 		Position json.RawMessage `json:"position"` // null | int | "top" | "bottom"
+		// Optional: the shader starts with them, from its first frame,
+		// instead of being masked or muted a moment after it starts. Left
+		// out, it's unmasked and unmuted.
+		Mask  []int `json:"mask"`
+		Muted bool  `json:"muted"`
 	}
 	if err := jsonLimit(r, &body); err != nil {
 		s.bodyErr(w, err)
@@ -46,18 +51,30 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_type", `only "js" shaders can be created`)
 		return
 	}
+	if err := s.checkMask(body.Mask); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
+		return
+	}
 	if err := s.validateScript(r, body.Script); err != nil {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
 	pos := parsePosition(body.Position, s.mgr.Len())
-	sid, err := s.mgr.AddShader(body.Type, body.Script, pos, id.Name())
+	sid, err := s.mgr.AddShader(body.Type, body.Script, pos, id.Name(), scene.Initial{Mask: body.Mask, Muted: body.Muted})
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
 	d, _ := s.mgr.GetShader(sid)
 	s.auditLine(id, "scene.create", map[string]any{"shader_id": sid})
+	// Audited as if masked and muted just after: the same lines those
+	// endpoints write.
+	if len(body.Mask) > 0 {
+		s.auditLine(id, "shader.mask", map[string]any{"shader_id": sid, "lights": len(body.Mask)})
+	}
+	if body.Muted {
+		s.auditLine(id, "shader.mute", map[string]any{"shader_id": sid})
+	}
 	writeJSON(w, http.StatusCreated, d)
 }
 
@@ -227,12 +244,9 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_body", "mask required")
 		return
 	}
-	lights := s.mgr.Layout().Lights
-	for _, id := range *body.Mask {
-		if _, ok := lights[id]; !ok {
-			writeErr(w, http.StatusBadRequest, "bad_body", fmt.Sprintf("no light %d", id))
-			return
-		}
+	if err := s.checkMask(*body.Mask); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
+		return
 	}
 	if !s.mgr.SetMask(idn, *body.Mask) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
@@ -240,6 +254,18 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.auditLine(actor, "shader.mask", map[string]any{"shader_id": idn, "lights": len(*body.Mask)})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// checkMask makes sure every id in a mask (setMask's, or createShader's) is
+// a light.
+func (s *Server) checkMask(mask []int) error {
+	lights := s.mgr.Layout().Lights
+	for _, id := range mask {
+		if _, ok := lights[id]; !ok {
+			return fmt.Errorf("no light %d", id)
+		}
+	}
+	return nil
 }
 
 func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
