@@ -1,0 +1,55 @@
+# rclamp's runner on kokuzo (the deploy workflow's rclamp-runner-set): the
+# gha-runner-scale-set chart, installed by hand, as for vibes-runner-set.
+#   kubectl apply -f ci/kokuzo/runner.yaml
+#   helm upgrade --install rclamp-runner-set -n arc-runners -f ci/kokuzo/runner-values.yaml \
+#     oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set --version 0.13.0
+# Upgrade only from this file: one from anything else drops the gate hook.
+githubConfigUrl: https://github.com/JCLemme/rclamp
+githubConfigSecret: rclamp-runner-secret
+maxRunners: 1
+template:
+  spec:
+    containers:
+    - name: runner
+      # vibes' runner image: GitHub's runner with Nix and nushell.
+      image: kokuzo.tailc38f.ts.net/actions-runner:2.338.0
+      imagePullPolicy: Always
+      # The image's Nix store, overlaid with one kept on the store volume.
+      command: [/bin/nu, -c]
+      args:
+      - mkdir /nix_lower /cache/upper /cache/work /cache/merged/nix/store; mount -o bind /nix/store /nix_lower; mount -t overlay overlay -o lowerdir=/nix_lower,upperdir=/cache/upper,workdir=/cache/work /cache/merged/nix/store; mount -o bind /cache/merged/nix/store /nix/store; bash /bin/run.sh
+      env:
+      # Refuses every job but a push to master (runner.yaml).
+      - name: ACTIONS_RUNNER_HOOK_JOB_STARTED
+        value: /hooks/job-started.sh
+      lifecycle:
+        preStop:
+          exec:
+            command: [umount, /cache/merged]
+      # Privileged for the overlay mounts, and so the VM test gets /dev/kvm.
+      securityContext:
+        privileged: true
+      volumeMounts:
+      - name: store
+        mountPath: /cache
+      - name: updog
+        mountPath: /updir
+      - name: hooks
+        mountPath: /hooks
+        readOnly: true
+      # Attic's CI token (push and pull on the rclamp cache), as /attic/token.
+      - name: attic
+        mountPath: /attic
+        readOnly: true
+    volumes:
+    - name: store
+      persistentVolumeClaim:
+        claimName: rclamp-runner-nix-store
+    - name: updog
+      emptyDir: {}
+    - name: hooks
+      configMap:
+        name: rclamp-runner-hooks
+    - name: attic
+      secret:
+        secretName: rclamp-runner-attic

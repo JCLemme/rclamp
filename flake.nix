@@ -43,12 +43,15 @@
         // lib.optionalAttrs (system == "x86_64-linux") { inherit netboot; });
 
       nixosModules.arclamp = ./nix/module.nix;
+      nixosModules.rclamp-deploy = ./nix/deploy.nix;
 
-      # Deploy: nixos-rebuild switch --flake .#rclamp --target-host rose@rclamp --build-host rose@rclamp --sudo
+      # Deployed by CI (.github/workflows/deploy.yaml) and rclamp-deploy on
+      # the host. By hand: nixos-rebuild switch --flake .#rclamp --target-host rose@rclamp --build-host rose@rclamp --sudo
       nixosConfigurations.rclamp = lib.nixosSystem {
         modules = [
           disko.nixosModules.disko
           self.nixosModules.arclamp
+          self.nixosModules.rclamp-deploy
           ./nix/hosts/rclamp
           # `nixos-version --configuration-revision` on the host names the commit.
           { system.configurationRevision = self.rev or self.dirtyRev or null; }
@@ -66,6 +69,9 @@
         };
         vm = (stable system).callPackage ./nix/checks/vm.nix {
           arclampModule = self.nixosModules.arclamp;
+        };
+        deploy-vm = (stable system).callPackage ./nix/checks/deploy-vm.nix {
+          deployModule = self.nixosModules.rclamp-deploy;
         };
       });
     }

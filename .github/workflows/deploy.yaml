@@ -1,0 +1,41 @@
+# On every push to master: check it, build the rclamp host's system with Nix,
+# push it to Attic on kokuzo, and hand the host a deploy branch naming it.
+# rclamp-deploy on the host (nix/deploy.nix) picks it up within 30 s.
+name: deploy
+on:
+  push:
+    branches:
+      - master
+permissions:
+  contents: write
+# One at a time, in order; a newer push waits rather than cancelling.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    # kokuzo's runner (ci/kokuzo/runner-values.yaml): only pushes to master run on it.
+    runs-on: rclamp-runner-set
+    steps:
+    - uses: actions/checkout@v4
+    # arclamp's build, the dry-run smoke test, and the VM tests (arclamp's
+    # module, and rclamp-deploy's).
+    - run: nix flake check -L
+    - run: nix develop -c bash -c 'cd backend && go test ./...'
+    - run: nix build -L --print-out-paths .#nixosConfigurations.rclamp.config.system.build.toplevel > /tmp/system
+    # The runner's Attic token (push and pull on the rclamp cache) is mounted
+    # from a Kubernetes Secret, not a GitHub one.
+    - run: |
+        attic() { nix run --inputs-from . nixpkgs-stable#attic-client -- "$@"; }
+        attic login kokuzo http://attic.attic.svc.cluster.local:8080/ "$(cat /attic/token)"
+        attic push rclamp "$(cat /tmp/system)"
+    - run: |
+        git config --global user.name 'GitHub Actions'
+        git config --global user.email 'actions@github.com'
+        git checkout --orphan deploy-${{ github.sha }}
+        git rm -rq --cached .
+        cp /tmp/system system
+        echo ${{ github.sha }} > rev
+        git add -f system rev
+        git commit -qm "deploy ${{ github.sha }}"
+        git push -f origin HEAD:deploy

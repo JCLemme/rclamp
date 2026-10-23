@@ -58,4 +58,16 @@ in
   };
 
   services.arclamp.enable = true;
+
+  # Follows the deploy branch CI writes; a release that doesn't keep these up
+  # is switched back from. The deploy key and Attic's read token are in
+  # /var/lib/rclamp-deploy, placed by hand.
+  services.rclamp-deploy = {
+    enable = true;
+    healthUnits = [
+      "sshd.service"
+      "tailscaled.service"
+      "arclamp.service"
+    ];
+  };
 }
