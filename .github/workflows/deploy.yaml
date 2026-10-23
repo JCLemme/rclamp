@@ -21,7 +21,9 @@ jobs:
     # arclamp's build, the dry-run smoke test, and the VM tests (arclamp's
     # module, and rclamp-deploy's).
     - run: nix flake check -L
-    - run: nix develop -c bash -c 'cd backend && go test ./...'
+    # The dev shell's GCC 15 defaults to C23, which rejects v8go's bool typedef
+    # (as in nix/arclamp.nix); clang on macOS doesn't yet.
+    - run: nix develop -c bash -c 'cd backend && CGO_CFLAGS=-std=gnu17 go test ./...'
     - run: nix build -L --print-out-paths .#nixosConfigurations.rclamp.config.system.build.toplevel > /tmp/system
     # The runner's Attic token (push and pull on the rclamp cache) is mounted
     # from a Kubernetes Secret, not a GitHub one.
