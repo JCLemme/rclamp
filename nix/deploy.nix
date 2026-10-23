@@ -152,7 +152,7 @@ in
       };
       publicKey = lib.mkOption {
         type = lib.types.str;
-        default = "rclamp:qfD7fJIEOxhogRy2Fl9Io+0p0iy9bz3DqCVmNSkb57s=";
+        default = "rclamp:JTQTrj9gNBcPbBYvDX06ZqAOnp89un60IqTEWJSaRtE=";
       };
     };
   };

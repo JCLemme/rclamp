@@ -23,8 +23,9 @@ data:
     # these two.
     allowed-hosts = ["attic.attic.svc.cluster.local:8080", "attic.tailc38f.ts.net"]
 
+    # Postgres (attic-db, below); its URL comes from ATTIC_SERVER_DATABASE_URL.
     [database]
-    url = "sqlite:///data/server.db?mode=rwc"
+    heartbeat = true
 
     [storage]
     type = "local"
@@ -45,6 +46,31 @@ data:
     # here long enough to roll back to from another machine.
     default-retention-period = "90 days"
 ---
+# Attic's database, from the CloudNativePG operator (cnpg-system). SQLite
+# couldn't keep up on tank, where a synced write takes ~170 ms (kokuzo's SSD:
+# ~6 ms): CI's concurrent uploads queued behind its flushes until they timed
+# out. Postgres folds concurrent commits into one flush.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: attic-db
+  namespace: attic
+spec:
+  instances: 1
+  storage:
+    storageClass: local-path
+    size: 10Gi
+  bootstrap:
+    initdb:
+      database: attic
+      owner: attic
+  postgresql:
+    parameters:
+      # Commits don't each wait out tank's flush. A crash can lose the last
+      # moment of bookkeeping (the database stays consistent; at worst a few
+      # uploads are redone).
+      synchronous_commit: "off"
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -64,7 +90,7 @@ metadata:
   namespace: attic
 spec:
   replicas: 1
-  # One writer for SQLite and the RWO volume.
+  # One writer for the RWO volume.
   strategy:
     type: Recreate
   selector:
@@ -86,6 +112,12 @@ spec:
             secretKeyRef:
               name: attic-secret
               key: ATTIC_SERVER_TOKEN_RS256_SECRET_BASE64
+        # Made by CloudNativePG for attic-db.
+        - name: ATTIC_SERVER_DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: attic-db-app
+              key: uri
         ports:
         - containerPort: 8080
         readinessProbe:
