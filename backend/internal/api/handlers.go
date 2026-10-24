@@ -35,7 +35,7 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		Script   string          `json:"script"`
 		Position json.RawMessage `json:"position"` // null | int | "top" | "bottom"
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}
@@ -82,7 +82,7 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 	actor, _ := identityFrom(r.Context())
 	if idn == 0 {
 		var tpl room.Template
-		if err := jsonLimit(r, &tpl); err != nil {
+		if err := decodeBody(r, &tpl); err != nil {
 			s.bodyErr(w, err)
 			return
 		}
@@ -105,7 +105,7 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Script string `json:"script"`
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}
@@ -153,7 +153,7 @@ func (s *Server) moveShader(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Position json.RawMessage `json:"position"`
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}
@@ -184,7 +184,7 @@ func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Muted *bool `json:"muted"`
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}
@@ -219,7 +219,7 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Mask *[]int `json:"mask"`
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}
@@ -295,7 +295,7 @@ func (s *Server) evalShader(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Code *string `json:"code"`
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}
@@ -375,20 +375,12 @@ func parsePosition(raw json.RawMessage, maxPos int) int {
 	}
 }
 
-// errBodyTooLarge rejects a request body past the §10.1 256 KiB cap without
-// silently truncating it into a partial decode.
-var errBodyTooLarge = errors.New("body exceeds 256 KiB limit")
-
-// jsonLimit decodes a body bounded to 256 KiB (§10.1). A body larger than the
-// cap is rejected outright rather than truncated into a bogus (likely
-// uncompilable) script.
-func jsonLimit(r *http.Request, v any) error {
-	b, err := io.ReadAll(io.LimitReader(r.Body, (256<<10)+1))
+// decodeBody decodes the JSON request body into v. The whole body is read:
+// scripts are legitimate large uploads, so there is no size cap here.
+func decodeBody(r *http.Request, v any) error {
+	b, err := io.ReadAll(r.Body)
 	if err != nil {
 		return fmt.Errorf("read body: %w", err)
-	}
-	if len(b) > 256<<10 {
-		return errBodyTooLarge
 	}
 	if err := json.Unmarshal(b, v); err != nil {
 		return fmt.Errorf("bad body: %w", err)
@@ -396,14 +388,9 @@ func jsonLimit(r *http.Request, v any) error {
 	return nil
 }
 
-// bodyErr maps a request-body error to the HTTP status: oversize → 413,
-// malformed → 400. (The previous tail recursed on itself — any malformed
-// body hung the handler.)
+// bodyErr maps a request-body error to the HTTP status: malformed → 400.
+// (The previous tail recursed on itself — any malformed body hung the handler.)
 func (s *Server) bodyErr(w http.ResponseWriter, err error) {
-	if errors.Is(err, errBodyTooLarge) {
-		writeErr(w, http.StatusRequestEntityTooLarge, "too_large", err.Error())
-		return
-	}
 	writeErr(w, http.StatusBadRequest, "bad_body", err.Error())
 }
 

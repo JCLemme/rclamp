@@ -47,7 +47,7 @@ func (s *Server) mintToken(w http.ResponseWriter, r *http.Request) {
 		Permissions []string `json:"permissions"`
 		Tags        []string `json:"tags"`
 	}
-	if err := jsonLimit(r, &body); err != nil {
+	if err := decodeBody(r, &body); err != nil {
 		s.bodyErr(w, err)
 		return
 	}

@@ -434,17 +434,6 @@ func TestRoomTemplateRejectsUnknownLightID(t *testing.T) {
 	}
 }
 
-// TestOversizeBodyRejected ensures a request body past the 256 KiB §10.1 cap
-// is rejected with 413, not silently truncated into a partial decode (item 34).
-func TestOversizeBodyRejected(t *testing.T) {
-	ts, _ := testServer(t)
-	script := `function update(p,c,i){return {lights:[]}}` + strings.Repeat(" ", 300<<10)
-	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"`+script+`"}`)
-	if code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversize create: code=%d body=%s, want 413", code, body)
-	}
-}
-
 // TestModifiedByAtPopulated ensures PUT updates the descriptor's
 // modified_by/modified_at authoring fields (item 11).
 func TestModifiedByAtPopulated(t *testing.T) {

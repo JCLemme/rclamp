@@ -254,7 +254,6 @@ and any unrecognized string append at the end; integers are clamped to `[1, len(
 | `400` | `bad_type` — `type` missing or not `"js"` |
 | `400` | `js_compile` — script failed sandbox compile |
 | `400` | `bad_body` — malformed JSON |
-| `413` | `too_large` — body > 256 KiB |
 | `500` | `internal` |
 
 #### GET `/v1/scene/health`
@@ -307,7 +306,6 @@ Request:
 | `200` | updated `ShaderDescriptor` |
 | `400` | `js_compile` |
 | `404` | `not_found` |
-| `413` | `too_large` |
 
 **`id == 0` — merge roomtone template.** The body is a **delta** (merge) over the running
 template: only named lights/channels change; an empty or light-less body changes nothing.
@@ -541,7 +539,6 @@ Response (`201 Created`):
 | `400` | `bad_name` — name pattern violation **or** negative expiry |
 | `400` | `bad_body` |
 | `403` | `forbidden` |
-| `413` | `too_large` |
 
 #### DELETE `/v1/tokens/{id}`
 
@@ -675,7 +672,6 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `404` | `not_found` | unknown shader / token / non-numeric shader id |
 | `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval/logs) |
 | `409` | `no_sandbox` | `POST /eval` on a shader with no live sandbox |
-| `413` | `too_large` | request body > 256 KiB |
 | `500` | `internal` | unexpected server failure |
 | `503` | `service` | auth provider unavailable |
 | `503` | `busy` | eval queue full |
@@ -683,8 +679,6 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 
 Limits & resilience notes:
 
-- Request bodies are capped at **256 KiB**; oversize is rejected (`413`), never truncated
-  into a partial decode.
 - Script compile check is bounded at **5 s**; a hung/absent check binary is treated as a
   best-effort accept — the runtime watchdog, not the pre-check, is the trust boundary.
 - Positions: integers are clamped; `0` behaves as `"top"`; unrecognized strings behave

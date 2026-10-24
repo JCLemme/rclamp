@@ -958,7 +958,7 @@ built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript`
 process**: linking a ~100 MB CGO/V8 runtime into the long-lived control process adds a
 second, larger crash surface and slows every build for one convenience. Spawn+compile ≈
 30–150 ms per write, fine on an interactive edit path; if it's down the write still
-succeeds and the runtime heal path (§5.5) is the backstop. Bodies are capped at 256 KiB;
+succeeds and the runtime heal path (§5.5) is the backstop. There is no body-size cap;
 a frontend may offer a cosmetic `new Function()` pre-check, never the trust boundary.
 That is the contract, stated plainly: `--check` rejection is **best-effort and fast-fail**
 at the editor; it is *not* the trust boundary — the runtime heal path is the guarantee.
