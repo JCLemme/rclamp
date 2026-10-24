@@ -140,10 +140,14 @@ func waitLogCount(t *testing.T, br *bufio.Reader, logs *[]string, want string, c
 		if n >= count {
 			return
 		}
-		if time.Now().After(deadline) {
+		left := time.Until(deadline)
+		if left <= 0 {
 			t.Fatalf("timed out waiting for %d occurrences of %q (have %v)", count, want, *logs)
 		}
-		f := readFrameT(t, br)
+		f, err := readFrameWithin(br, left)
+		if err != nil {
+			t.Fatalf("waiting for %d occurrences of %q: %v (have %v)", count, want, err, *logs)
+		}
 		if f.Type == codec.TypeLog {
 			*logs = append(*logs, string(f.Payload))
 		}

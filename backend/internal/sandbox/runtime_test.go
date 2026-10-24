@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +51,16 @@ func setScriptFrame(t *testing.T, w io.Writer, sid uint32, script string) {
 
 func readFrameT(t *testing.T, br *bufio.Reader) codec.Frame {
 	t.Helper()
+	f, err := readFrameWithin(br, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// readFrameWithin reads one frame, giving up after d. After a timeout its read
+// is still pending on br, so the caller must fail the test, not read again.
+func readFrameWithin(br *bufio.Reader, d time.Duration) (codec.Frame, error) {
 	ch := make(chan codec.Frame, 1)
 	ech := make(chan error, 1)
 	go func() {
@@ -61,13 +73,12 @@ func readFrameT(t *testing.T, br *bufio.Reader) codec.Frame {
 	}()
 	select {
 	case f := <-ch:
-		return f
+		return f, nil
 	case err := <-ech:
-		t.Fatalf("read frame: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("timeout waiting for frame")
+		return codec.Frame{}, fmt.Errorf("read frame: %w", err)
+	case <-time.After(d):
+		return codec.Frame{}, errors.New("timeout waiting for frame")
 	}
-	return codec.Frame{}
 }
 
 func TestSandboxEndToEnd(t *testing.T) {
@@ -397,7 +408,8 @@ func newSandboxWith(t *testing.T, script string, prep func(*Runner)) (br *bufio.
 	// commit sends a STATE and, in lockstep with the sandbox, returns the
 	// unpacked STATE_RESP. To avoid silently consuming LOG frames (the async
 	// tests need them), LOGs are collected into a shared buffer instead of
-	// discarded. readFrameT is the only drain, so a missed beat re-arms.
+	// discarded. This loop is the only drain, so a missed beat re-arms. A
+	// failed read shows the logs so far, as waitLog does.
 	logs = &[]string{}
 	collectLogs := logs
 	commit = func() *state.State {
@@ -406,7 +418,10 @@ func newSandboxWith(t *testing.T, script string, prep func(*Runner)) (br *bufio.
 			t.Fatal(err)
 		}
 		for {
-			f := readFrameT(t, br)
+			f, err := readFrameWithin(br, 5*time.Second)
+			if err != nil {
+				t.Fatalf("waiting for STATE_RESP: %v (have %v)", err, *collectLogs)
+			}
 			switch f.Type {
 			case codec.TypeLog:
 				*collectLogs = append(*collectLogs, string(f.Payload))
@@ -426,7 +441,9 @@ func newSandboxWith(t *testing.T, script string, prep func(*Runner)) (br *bufio.
 }
 
 // waitLog reads frames until a TYPE_LOG frame containing want appears, or
-// timeout. Non-LOG frames are drained.
+// timeout. Non-LOG frames are drained. Each read waits only for what's left of
+// timeout, and any failure shows the logs so far: a runner that died (say, the
+// watchdog's "terminated") falls silent, and its last words are the clue.
 func waitLog(t *testing.T, br *bufio.Reader, logs *[]string, want string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -436,10 +453,14 @@ func waitLog(t *testing.T, br *bufio.Reader, logs *[]string, want string, timeou
 				return
 			}
 		}
-		if time.Now().After(deadline) {
+		left := time.Until(deadline)
+		if left <= 0 {
 			t.Fatalf("timed out waiting for log containing %q (have %v)", want, *logs)
 		}
-		f := readFrameT(t, br)
+		f, err := readFrameWithin(br, left)
+		if err != nil {
+			t.Fatalf("waiting for log containing %q: %v (have %v)", want, err, *logs)
+		}
 		if f.Type == codec.TypeLog {
 			*logs = append(*logs, string(f.Payload))
 		}
