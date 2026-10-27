@@ -39,6 +39,9 @@ type Server struct {
 	radioHealth func() []RadioHealth
 	dryRun      bool
 
+	// sched is the X-Arclamp-Schedule queue (schedule.go).
+	sched *scheduler
+
 	// The event streams' watchers (events.go).
 	sceneEvents, healthEvents *watch
 }
@@ -90,6 +93,7 @@ func New(mgr *scene.Manager, cfg *state.Config, verifier auth.Verifier, store *a
 		mgr: mgr, cfg: cfg, verifier: verifier, store: store, ws: ws, logger: logger,
 		audit: audit, sandboxBin: sandboxBin, prelude: prelude,
 		allowOrigins: allowOrigins,
+		sched:        newScheduler(mgr, logger),
 	}
 	for _, o := range opts {
 		o(s)
@@ -163,7 +167,7 @@ func (s *Server) allowedOrigin(r *http.Request) string {
 
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+ScheduleHeader)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if ao := s.allowedOrigin(r); ao != "" {
 			w.Header().Set("Access-Control-Allow-Origin", ao)

@@ -950,6 +950,24 @@ required for v1.
 reposition roomtone, `401` unauthenticated, `403` (unused for now), `5xx` internal
 failure; bodies `{"error": "…"}` and a machine `code` if needed.
 
+**Scheduled requests.** Any mutating scene route (and `POST /v1/shader/{id}/eval`) accepts
+an `X-Arclamp-Schedule` header — an RFC 3339 timestamp or integer milliseconds since the
+Unix epoch (UTC). With a future time the request is
+validated on arrival (bad bodies, unknown ids, and `--check` compile failures still fast-fail
+with their normal `4xx`), queued, and answered `202 {"id", "scheduled_at"}`; a time at or in
+the past schedules nothing — the request applies inline with its usual response. Times
+normalize to UTC and truncate to milliseconds; **every request due at the same instant applies
+inside one scene transaction, so the batch lands atomically between two pump ticks** — no frame
+ever shows part of a batch, which is what makes co-scheduled choreography safe. Arrival order
+is application order within an instant. A scheduled eval is the one exception to the
+transaction: evals run in the shader's own sandbox process, so a scheduled eval queues to its
+shader's sandbox when due and holds ordering only within that one shader (co-scheduled evals to
+the same shader run in the same gap between its ticks). Failure modes: identity is captured at
+schedule time and the job fires even if the token is revoked later; a job that fails at fire
+time (e.g. its shader was deleted meanwhile) has no HTTP response to answer with, so it lands
+in the audit log (success) and server log (failure); the queue is in-memory (a restart drops
+pending jobs) and bounded at 1024 jobs / 24 h horizon (`429 schedule_full`, `400 bad_schedule`).
+
 **Write-time shader validation.** `POST /v1/scene/shader` and `PUT /v1/shader/{id}`
 compile the submitted JS **before accepting** it. The orchestrator spawns the already
 built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript` over
@@ -968,7 +986,7 @@ at the editor; it is *not* the trust boundary — the runtime heal path is the g
 The debug frontend (Section 15) loads from `file://`, i.e. origin `null`, so the API
 server must answer cross-origin requests. In dev mode (`--dev` or default config):
 - `Access-Control-Allow-Origin: *` (configurable allowlist when locked down);
-- `Access-Control-Allow-Headers: Authorization, Content-Type`;
+- `Access-Control-Allow-Headers: Authorization, Content-Type, X-Arclamp-Schedule`;
 - `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`;
 - answer `OPTIONS` preflights with `204` before auth runs.
 

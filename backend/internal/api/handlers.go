@@ -23,9 +23,14 @@ func (s *Server) getScene(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteScene(w http.ResponseWriter, r *http.Request) {
 	id, _ := identityFrom(r.Context())
-	s.mgr.DeleteAll()
-	s.auditLine(id, "scene.delete", nil)
-	w.WriteHeader(http.StatusNoContent)
+	s.scheduleOrApply(w, r, id, &schedOp{
+		apply: func(tx *scene.Tx) opResult {
+			tx.DeleteAll()
+			return opResult{status: http.StatusNoContent}
+		},
+		audit: func(res opResult) { s.auditLine(id, "scene.delete", nil) },
+		reply: func(w http.ResponseWriter, res opResult) { w.WriteHeader(res.status) },
+	})
 }
 
 func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
@@ -50,15 +55,28 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
-	pos := parsePosition(body.Position, s.mgr.Len())
-	sid, err := s.mgr.AddShader(body.Type, body.Script, pos, id.Name())
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
-		return
-	}
-	d, _ := s.mgr.GetShader(sid)
-	s.auditLine(id, "scene.create", map[string]any{"shader_id": sid})
-	writeJSON(w, http.StatusCreated, d)
+	var sid int64
+	s.scheduleOrApply(w, r, id, &schedOp{
+		// Position resolves when the op applies: "bottom" means bottom when
+		// the scene changes, not when the request arrived.
+		apply: func(tx *scene.Tx) opResult {
+			var err error
+			sid, err = tx.AddShader(body.Type, body.Script, parsePosition(body.Position, tx.Len()), id.Name())
+			if err != nil {
+				return opResult{http.StatusInternalServerError, "internal", err.Error()}
+			}
+			return opResult{status: http.StatusCreated}
+		},
+		audit: func(res opResult) {
+			if res.status < 400 {
+				s.auditLine(id, "scene.create", map[string]any{"shader_id": sid})
+			}
+		},
+		reply: func(w http.ResponseWriter, res opResult) {
+			d, _ := s.mgr.GetShader(sid)
+			writeJSON(w, res.status, d)
+		},
+	})
 }
 
 func (s *Server) getShader(w http.ResponseWriter, r *http.Request) {
@@ -94,12 +112,21 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 		// template — an empty PUT (or one naming no lights) changes nothing,
 		// so it can never darken the room by accident; a PUT naming one light
 		// leaves every other light exactly as it was.
-		s.mgr.RoomTone().Merge(&tpl)
-		if len(tpl.Lights) > 0 {
-			s.auditLine(actor, "roomtone.set", map[string]any{})
-		}
-		d, _ := s.mgr.GetShader(0)
-		writeJSON(w, http.StatusOK, d)
+		s.scheduleOrApply(w, r, actor, &schedOp{
+			apply: func(tx *scene.Tx) opResult {
+				s.mgr.RoomTone().Merge(&tpl)
+				return opResult{status: http.StatusOK}
+			},
+			audit: func(res opResult) {
+				if len(tpl.Lights) > 0 {
+					s.auditLine(actor, "roomtone.set", map[string]any{})
+				}
+			},
+			reply: func(w http.ResponseWriter, res opResult) {
+				d, _ := s.mgr.GetShader(0)
+				writeJSON(w, res.status, d)
+			},
+		})
 		return
 	}
 	var body struct {
@@ -113,13 +140,23 @@ func (s *Server) putShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "js_compile", err.Error())
 		return
 	}
-	if !s.mgr.SetScript(idn, body.Script, actor.Name()) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
-		return
-	}
-	s.auditLine(actor, "shader.put", map[string]any{"shader_id": idn})
-	d, _ := s.mgr.GetShader(idn)
-	writeJSON(w, http.StatusOK, d)
+	s.scheduleOrApply(w, r, actor, &schedOp{
+		apply: func(tx *scene.Tx) opResult {
+			if !tx.SetScript(idn, body.Script, actor.Name()) {
+				return opResult{http.StatusNotFound, "not_found", "no such shader"}
+			}
+			return opResult{status: http.StatusOK}
+		},
+		audit: func(res opResult) {
+			if res.status < 400 {
+				s.auditLine(actor, "shader.put", map[string]any{"shader_id": idn})
+			}
+		},
+		reply: func(w http.ResponseWriter, res opResult) {
+			d, _ := s.mgr.GetShader(idn)
+			writeJSON(w, res.status, d)
+		},
+	})
 }
 
 func (s *Server) deleteShader(w http.ResponseWriter, r *http.Request) {
@@ -132,12 +169,20 @@ func (s *Server) deleteShader(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "roomtone", "roomtone cannot be deleted")
 		return
 	}
-	if !s.mgr.DeleteShader(idn) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
-		return
-	}
-	s.auditLine(actor, "shader.delete", map[string]any{"shader_id": idn})
-	w.WriteHeader(http.StatusNoContent)
+	s.scheduleOrApply(w, r, actor, &schedOp{
+		apply: func(tx *scene.Tx) opResult {
+			if !tx.DeleteShader(idn) {
+				return opResult{http.StatusNotFound, "not_found", "no such shader"}
+			}
+			return opResult{status: http.StatusNoContent}
+		},
+		audit: func(res opResult) {
+			if res.status < 400 {
+				s.auditLine(actor, "shader.delete", map[string]any{"shader_id": idn})
+			}
+		},
+		reply: func(w http.ResponseWriter, res opResult) { w.WriteHeader(res.status) },
+	})
 }
 
 func (s *Server) moveShader(w http.ResponseWriter, r *http.Request) {
@@ -157,18 +202,27 @@ func (s *Server) moveShader(w http.ResponseWriter, r *http.Request) {
 		s.bodyErr(w, err)
 		return
 	}
-	pos := parsePosition(body.Position, s.mgr.Len())
-	oldPos, newPos, ok := s.mgr.MoveShader(idn, pos)
-	if !ok {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
-		return
-	}
-	s.auditLine(actor, "shader.move", map[string]any{
-		"shader_id": idn,
-		"from":      strconv.Itoa(oldPos),
-		"to":        strconv.Itoa(newPos),
+	var oldPos, newPos int
+	s.scheduleOrApply(w, r, actor, &schedOp{
+		apply: func(tx *scene.Tx) opResult {
+			var moved bool
+			oldPos, newPos, moved = tx.MoveShader(idn, parsePosition(body.Position, tx.Len()))
+			if !moved {
+				return opResult{http.StatusNotFound, "not_found", "no such shader"}
+			}
+			return opResult{status: http.StatusNoContent}
+		},
+		audit: func(res opResult) {
+			if res.status < 400 {
+				s.auditLine(actor, "shader.move", map[string]any{
+					"shader_id": idn,
+					"from":      strconv.Itoa(oldPos),
+					"to":        strconv.Itoa(newPos),
+				})
+			}
+		},
+		reply: func(w http.ResponseWriter, res opResult) { w.WriteHeader(res.status) },
 	})
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
@@ -192,16 +246,25 @@ func (s *Server) setMuted(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bad_body", "muted required")
 		return
 	}
-	if !s.mgr.SetMuted(idn, *body.Muted) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
-		return
-	}
-	if *body.Muted {
-		s.auditLine(actor, "shader.mute", map[string]any{"shader_id": idn})
-	} else {
-		s.auditLine(actor, "shader.unmute", map[string]any{"shader_id": idn})
-	}
-	w.WriteHeader(http.StatusNoContent)
+	s.scheduleOrApply(w, r, actor, &schedOp{
+		apply: func(tx *scene.Tx) opResult {
+			if !tx.SetMuted(idn, *body.Muted) {
+				return opResult{http.StatusNotFound, "not_found", "no such shader"}
+			}
+			return opResult{status: http.StatusNoContent}
+		},
+		audit: func(res opResult) {
+			if res.status >= 400 {
+				return
+			}
+			if *body.Muted {
+				s.auditLine(actor, "shader.mute", map[string]any{"shader_id": idn})
+			} else {
+				s.auditLine(actor, "shader.unmute", map[string]any{"shader_id": idn})
+			}
+		},
+		reply: func(w http.ResponseWriter, res opResult) { w.WriteHeader(res.status) },
+	})
 }
 
 // setMask replaces the lights a shader may not change: its whole mask, by
@@ -234,12 +297,20 @@ func (s *Server) setMask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !s.mgr.SetMask(idn, *body.Mask) {
-		writeErr(w, http.StatusNotFound, "not_found", "no such shader")
-		return
-	}
-	s.auditLine(actor, "shader.mask", map[string]any{"shader_id": idn, "lights": len(*body.Mask)})
-	w.WriteHeader(http.StatusNoContent)
+	s.scheduleOrApply(w, r, actor, &schedOp{
+		apply: func(tx *scene.Tx) opResult {
+			if !tx.SetMask(idn, *body.Mask) {
+				return opResult{http.StatusNotFound, "not_found", "no such shader"}
+			}
+			return opResult{status: http.StatusNoContent}
+		},
+		audit: func(res opResult) {
+			if res.status < 400 {
+				s.auditLine(actor, "shader.mask", map[string]any{"shader_id": idn, "lights": len(*body.Mask)})
+			}
+		},
+		reply: func(w http.ResponseWriter, res opResult) { w.WriteHeader(res.status) },
+	})
 }
 
 func (s *Server) getLights(w http.ResponseWriter, r *http.Request) {
@@ -301,6 +372,32 @@ func (s *Server) evalShader(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Code == nil {
 		writeErr(w, http.StatusBadRequest, "bad_body", "code required")
+		return
+	}
+	// A scheduled eval queues first, runs at the due time, and audits when it
+	// runs (evals can't join the scene transaction — see schedule.go).
+	if due, sched, err := scheduledDue(r, time.Now()); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_schedule", err.Error())
+		return
+	} else if sched {
+		j := &scheduledJob{
+			due:   due,
+			actor: actor,
+			eval: &evalSchedOp{
+				shader: idn,
+				code:   *body.Code,
+				audit: func() {
+					s.auditLine(actor, "shader.eval", map[string]any{"shader_id": idn, "code": *body.Code})
+				},
+			},
+		}
+		jid, enq := s.sched.enqueue(j)
+		if !enq {
+			writeErr(w, http.StatusTooManyRequests, "schedule_full", "too many scheduled requests queued")
+			return
+		}
+		s.logger.Info("eval scheduled", "user", actor.Name(), "job", jid, "shader", idn, "due", due.Format(time.RFC3339))
+		writeJSON(w, http.StatusAccepted, map[string]any{"id": jid, "scheduled_at": due.Format(time.RFC3339Nano)})
 		return
 	}
 	s.auditLine(actor, "shader.eval", map[string]any{"shader_id": idn, "code": *body.Code})

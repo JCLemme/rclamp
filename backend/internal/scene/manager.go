@@ -465,6 +465,11 @@ func (m *Manager) AddShader(typ, script string, position int, user string) (int6
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.addShaderLocked(typ, script, position, user)
+}
+
+// addShaderLocked is AddShader with the scene lock already held (Tx).
+func (m *Manager) addShaderLocked(typ, script string, position int, user string) (int64, error) {
 	sid := m.nextID
 	m.nextID++
 	n := newNode(sid, typ, user)
@@ -495,6 +500,11 @@ func (m *Manager) AddShader(typ, script string, position int, user string) (int6
 func (m *Manager) DeleteShader(id int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.deleteShaderLocked(id)
+}
+
+// deleteShaderLocked is DeleteShader with the scene lock already held (Tx).
+func (m *Manager) deleteShaderLocked(id int64) bool {
 	idx := m.indexOf(id)
 	if idx < 0 || m.nodes[idx].isRoom {
 		return false
@@ -514,6 +524,11 @@ func (m *Manager) DeleteShader(id int64) bool {
 func (m *Manager) DeleteAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.deleteAllLocked()
+}
+
+// deleteAllLocked is DeleteAll with the scene lock already held (Tx).
+func (m *Manager) deleteAllLocked() {
 	var keep []*node
 	for _, n := range m.nodes {
 		if n.isRoom {
@@ -530,12 +545,16 @@ func (m *Manager) DeleteAll() {
 	m.rebuildMailboxesLocked()
 }
 
-// MoveShader moves a shader to an absolute position.
 // MoveShader moves a shader to an absolute position, returning the old and
 // new positions (for audit) and whether the node exists.
 func (m *Manager) MoveShader(id int64, position int) (int, int, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.moveShaderLocked(id, position)
+}
+
+// moveShaderLocked is MoveShader with the scene lock already held (Tx).
+func (m *Manager) moveShaderLocked(id int64, position int) (int, int, bool) {
 	idx := m.indexOf(id)
 	if idx < 0 || m.nodes[idx].isRoom {
 		return 0, 0, false
@@ -570,6 +589,11 @@ func (m *Manager) Len() int {
 func (m *Manager) SetScript(id int64, script string, user string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setScriptLocked(id, script, user)
+}
+
+// setScriptLocked is SetScript with the scene lock already held (Tx).
+func (m *Manager) setScriptLocked(id int64, script string, user string) bool {
 	n := m.nodeAt(id)
 	if n == nil || n.isRoom {
 		return false
@@ -592,6 +616,11 @@ func (m *Manager) SetScript(id int64, script string, user string) bool {
 func (m *Manager) SetMuted(id int64, muted bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setMutedLocked(id, muted)
+}
+
+// setMutedLocked is SetMuted with the scene lock already held (Tx).
+func (m *Manager) setMutedLocked(id int64, muted bool) bool {
 	n := m.nodeAt(id)
 	if n == nil || n.isRoom {
 		return false
@@ -605,6 +634,11 @@ func (m *Manager) SetMuted(id int64, muted bool) bool {
 func (m *Manager) SetMask(id int64, lights []int) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.setMaskLocked(id, lights)
+}
+
+// setMaskLocked is SetMask with the scene lock already held (Tx).
+func (m *Manager) setMaskLocked(id int64, lights []int) bool {
 	n := m.nodeAt(id)
 	if n == nil || n.isRoom {
 		return false
