@@ -168,7 +168,8 @@ func (s *Server) allowedOrigin(r *http.Request) string {
 
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+ScheduleHeader)
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+ScheduleHeader+", "+ScheduleIDHeader+", "+ScheduleEmplaceHeader)
+		w.Header().Set("Access-Control-Expose-Headers", ScheduleEmplacedHeader)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
 		if ao := s.allowedOrigin(r); ao != "" {
 			w.Header().Set("Access-Control-Allow-Origin", ao)

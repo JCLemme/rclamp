@@ -48,7 +48,8 @@ Configured via `auth.json` → `cors_allowed_origins` (default/absent = permissi
 | Origin not allowed | header absent (browser blocks) |
 
 - Allowed methods: `GET, POST, PUT, DELETE, OPTIONS`
-- Allowed headers: `Authorization, Content-Type`
+- Allowed headers: `Authorization, Content-Type, X-Arclamp-Schedule, X-Arclamp-Schedule-Id, X-Arclamp-Schedule-Emplace`
+- Exposed headers: `X-Arclamp-Schedule-Emplaced`
 - `OPTIONS` preflight → `204 No Content` without invoking the handler
 - The same origin policy gates the WebSocket upgrade
 
@@ -187,6 +188,24 @@ Array order is unspecified (map iteration).
 | `level` | string | `log` \| `warn` \| `error` — `console.log`, `.warn`, `.error`; an error the shader threw is `error` too |
 | `text` | string | as logged (the prelude's `[warn] ` / `[error] ` tag taken off) |
 
+### 3.7 Scheduled requests
+
+Every request that changes the scene (create, PUT, delete, position, mute, mask, DELETE
+`/v1/scene`, roomtone) and `POST /v1/shader/{id}/eval` take these headers (full rules:
+arclamp-full.md §10.1).
+
+| Header | Value | Effect |
+|---|---|---|
+| `X-Arclamp-Schedule` | RFC 3339, or epoch ms | in the first frame at or after that time; `202 { "id", "scheduled_at", "frame_at", "schedule_id"? }`. Past or absent: inline |
+| `X-Arclamp-Schedule-Id` | the sender's id, 1–128 of `A–Z a–z 0–9 . _ : ~ -` | names this request, per token. One already queued with it: `409 schedule_id_taken`; one emplaced: `409 superseded` |
+| `X-Arclamp-Schedule-Emplace` | an id | first drops the request with that id if it's queued, and stops one arriving later; then this request goes ahead at its own time |
+
+A request that emplaced is answered with `X-Arclamp-Schedule-Emplaced: true` (the one it
+named was queued, and is dropped) or `false` (it had fired, or wasn't here yet). Whichever
+way they race, the scene ends as the replacement leaves it. An emplace stands even if its
+own request is superseded, so a chain of them, each emplacing the one before, ends at its
+newest.
+
 ---
 
 ## 4. Endpoints
@@ -275,7 +294,7 @@ change does (§10.1).
 | Status | Body |
 |---|---|
 | `201` | `ShaderDescriptor` of the new node |
-| `202` | scheduled: `{ "id", "scheduled_at", "frame_at", "shader_id" }` |
+| `202` | scheduled: `{ "id", "scheduled_at", "frame_at", "shader_id", "schedule_id"? }` (§3.7) |
 | `400` | `bad_type` — `type` missing or not `"js"` |
 | `400` | `js_compile` — script failed sandbox compile |
 | `400` | `bad_body` — malformed JSON, or `mask` names a light that doesn't exist |
@@ -707,11 +726,15 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
 | `400` | `bad_id` | empty token id path segment |
 | `400` | `bad_include` | `/v1/scene/ws?include=` names something other than `frames` and `touched`, or nothing |
+| `400` | `bad_schedule` | a bad `X-Arclamp-Schedule` (or one past the 24 h horizon), `-Id` or `-Emplace`; a request emplacing itself (§3.7) |
 | `401` | `unauthorized` | missing / unrecognized token |
 | `403` | `forbidden` | action requires `mint` permission |
 | `404` | `not_found` | unknown shader / token / non-numeric shader id |
 | `409` | `roomtone` | protected operation on id 0 (delete/position/mute/mask/eval/logs) |
 | `409` | `no_sandbox` | `POST /eval` on a shader with no live sandbox |
+| `409` | `superseded` | the request's `X-Arclamp-Schedule-Id` was emplaced (§3.7) |
+| `409` | `schedule_id_taken` | a queued request has the same `X-Arclamp-Schedule-Id` |
+| `429` | `schedule_full` | 1024 scheduled requests already queued |
 | `500` | `internal` | unexpected server failure |
 | `503` | `service` | auth provider unavailable |
 | `503` | `busy` | eval queue full |

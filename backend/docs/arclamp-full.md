@@ -998,6 +998,27 @@ time (e.g. its shader was deleted meanwhile) has no HTTP response to answer with
 in the audit log (success) and server log (failure); the queue is in-memory (a restart drops
 pending jobs) and bounded at 1024 jobs / 24 h horizon (`429 schedule_full`, `400 bad_schedule`).
 
+**Emplacing.** Any request that takes `X-Arclamp-Schedule` may also name itself,
+`X-Arclamp-Schedule-Id: <id>` (the sender's own, one per request: 1–128 of `A–Z a–z 0–9 . _ : ~ -`),
+and name a request it takes the place of, `X-Arclamp-Schedule-Emplace: <id>`. Ids are per
+token: one token can't name, or emplace, another's. The request it emplaces is dropped if
+it's still queued (a create's prepared shader released), and that id is tombstoned: a request
+naming it that arrives later, scheduled or not, is refused (`409 superseded`). Then the
+request is handled as any other, at its own time: queued, or inline if that time has passed
+or it has none. So however the two race (the one replaced still queued, fired already, or not
+arrived yet), the scene ends as the replacement leaves it: queued, it lands in the other's
+place; fired, it overwrites it; not here yet, the other is refused when it comes. An emplace
+stands even when its own request turns out superseded, so a chain (each request emplacing the
+one before) ends at its newest whatever order its links arrive in; to undo a replacement,
+emplace it with the original's content again. A request refused before its emplace is made
+changes nothing: a bad header (`400 bad_schedule`; a request can't emplace itself), an id
+already queued (`409 schedule_id_taken`), or a full queue. A request that emplaced is answered
+with `X-Arclamp-Schedule-Emplaced: true` if the one it named was still queued, else `false`;
+a scheduled one's `202` has its `schedule_id`. Tombstones last the 24 h horizon, at most 4096,
+the oldest let go first: one only has to outlast the request it stops, which is in flight when
+it's made. Like the queue, they're in memory: after a restart, an emplace of a request from
+before finds nothing queued, which is right (the restart dropped it).
+
 **Write-time shader validation.** `POST /v1/scene/shader` and `PUT /v1/shader/{id}`
 compile the submitted JS **before accepting** it. For a PUT the orchestrator spawns the
 already built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript` over
@@ -1024,7 +1045,8 @@ at the editor; it is *not* the trust boundary — the runtime heal path is the g
 The debug frontend (Section 15) loads from `file://`, i.e. origin `null`, so the API
 server must answer cross-origin requests. In dev mode (`--dev` or default config):
 - `Access-Control-Allow-Origin: *` (configurable allowlist when locked down);
-- `Access-Control-Allow-Headers: Authorization, Content-Type, X-Arclamp-Schedule`;
+- `Access-Control-Allow-Headers: Authorization, Content-Type, X-Arclamp-Schedule, X-Arclamp-Schedule-Id, X-Arclamp-Schedule-Emplace`;
+- `Access-Control-Expose-Headers: X-Arclamp-Schedule-Emplaced`;
 - `Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS`;
 - answer `OPTIONS` preflights with `204` before auth runs.
 

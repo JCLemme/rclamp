@@ -62,9 +62,8 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 	}
 	// The schedule is read before the shader starts, so a bad one costs no
 	// sandbox and a future one gets its 202 however long the start takes.
-	due, scheduled, err := scheduledDue(r, time.Now())
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_schedule", err.Error())
+	due, scheduled, names, ok := scheduling(w, r)
+	if !ok {
 		return
 	}
 	// The shader's sandbox starts and loads the script before the shader goes
@@ -82,7 +81,7 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sid int64
-	s.scheduleOrApplyAt(w, id, due, scheduled, &schedOp{
+	s.scheduleOrApplyAt(w, id, due, scheduled, names, &schedOp{
 		// Position resolves when the op applies: "bottom" means bottom when
 		// the scene changes, not when the request arrived.
 		apply: func(tx *scene.Tx) opResult {
@@ -432,12 +431,15 @@ func (s *Server) evalShader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A scheduled eval queues first, runs at the due time, and audits when it
-	// runs (evals can't join the scene transaction — see schedule.go).
-	if due, sched, err := scheduledDue(r, time.Now()); err != nil {
-		writeErr(w, http.StatusBadRequest, "bad_schedule", err.Error())
+	// runs (evals can't join the scene transaction — see schedule.go). Either
+	// way it emplaces as its names say.
+	due, sched, names, ok := scheduling(w, r)
+	if !ok {
 		return
-	} else if sched {
-		j := &scheduledJob{
+	}
+	var j *scheduledJob
+	if sched {
+		j = &scheduledJob{
 			due:   due,
 			actor: actor,
 			eval: &evalSchedOp{
@@ -448,13 +450,18 @@ func (s *Server) evalShader(w http.ResponseWriter, r *http.Request) {
 				},
 			},
 		}
-		jid, enq := s.sched.enqueue(j)
-		if !enq {
-			writeErr(w, http.StatusTooManyRequests, "schedule_full", "too many scheduled requests queued")
-			return
+	}
+	verdict, dropped := s.sched.admit(actor.TokenID(), names, j, time.Now())
+	if !s.admitted(w, actor, names, verdict, dropped) {
+		return
+	}
+	if sched {
+		s.logger.Info("eval scheduled", "user", actor.Name(), "job", j.id, "shader", idn, "due", due.Format(time.RFC3339))
+		ack := map[string]any{"id": j.id, "scheduled_at": due.Format(time.RFC3339Nano)}
+		if names.id != "" {
+			ack["schedule_id"] = names.id
 		}
-		s.logger.Info("eval scheduled", "user", actor.Name(), "job", jid, "shader", idn, "due", due.Format(time.RFC3339))
-		writeJSON(w, http.StatusAccepted, map[string]any{"id": jid, "scheduled_at": due.Format(time.RFC3339Nano)})
+		writeJSON(w, http.StatusAccepted, ack)
 		return
 	}
 	s.auditLine(actor, "shader.eval", map[string]any{"shader_id": idn, "code": *body.Code})
