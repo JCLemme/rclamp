@@ -299,6 +299,19 @@ Event stream (§6) of the health: a `health` event with `GET /v1/scene/health`'s
 start, and again each time it's different (compared once a second; with radios, their
 counters make that most seconds).
 
+#### GET `/v1/time`
+
+arclamp's clock: the one frames are made by and stamped with (`initial_time`), in Unix ms
+to the microsecond, read as the request's answered.
+
+| Status | Body |
+|---|---|
+| `200` | `{ "now_ms": number }` |
+
+A client works out its own clock's offset from arclamp's as NTP does: note its clock as it
+asks (t₀) and as the answer comes (t₁); the offset is `now_ms − (t₀ + t₁) / 2`, off by at
+most half the round trip, so of several tries, the quickest's.
+
 #### GET `/v1/scene/ws`
 
 WebSocket upgrade — live scene state stream, optionally with what each shader touched in

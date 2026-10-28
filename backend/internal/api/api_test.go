@@ -714,6 +714,32 @@ func TestHealthDryRun(t *testing.T) {
 	}
 }
 
+// TestTime: the clock frames are stamped with, to the microsecond, read
+// while the request's out; only with a token.
+func TestTime(t *testing.T) {
+	ts, _ := testServer(t)
+	before := float64(time.Now().UnixMicro()) / 1000
+	code, body := do(t, ts, "GET", "/v1/time", "")
+	after := float64(time.Now().UnixMicro()) / 1000
+	var got struct {
+		NowMs *float64 `json:"now_ms"`
+	}
+	if code != 200 || json.Unmarshal([]byte(body), &got) != nil || got.NowMs == nil {
+		t.Fatalf("time: %d %s", code, body)
+	}
+	if *got.NowMs < before || *got.NowMs > after {
+		t.Fatalf("now_ms %f not between %f and %f", *got.NowMs, before, after)
+	}
+	res, err := http.Get(ts.URL + "/v1/time")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("time without a token: %d, want 401", res.StatusCode)
+	}
+}
+
 // TestTokenAPI exercises the token-management endpoints end to end: mint with
 // a full-access token, enforce mint permission (403 for a non-mint token), and
 // revoke-with-cascade over the API.

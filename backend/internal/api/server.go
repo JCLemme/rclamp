@@ -146,6 +146,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/scene/events", s.authenticateStream(s.getSceneEvents))
 	mux.HandleFunc("GET /v1/scene/health", s.authenticate(s.getHealth))
 	mux.HandleFunc("GET /v1/scene/health/events", s.authenticateStream(s.getHealthEvents))
+	mux.HandleFunc("GET /v1/time", s.authenticate(s.getTime))
 	return s.cors(mux)
 }
 

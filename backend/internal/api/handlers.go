@@ -388,6 +388,13 @@ func (s *Server) getHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.health())
 }
 
+// getTime is the clock frames are made by and stamped with (initial_time), in
+// ms, to the microsecond: read as near the answer as can be, so a client can
+// work out its own clock's offset from it by the request's round trip.
+func (s *Server) getTime(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"now_ms": float64(time.Now().UnixMicro()) / 1000})
+}
+
 // health is GET /v1/scene/health's body, and each health event's.
 func (s *Server) health() map[string]any {
 	radios := []RadioHealth{}
