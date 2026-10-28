@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"arclamp/internal/auth"
 	"arclamp/internal/room"
@@ -26,13 +27,16 @@ import (
 const testDevToken = "dev-secret"
 
 // shimSandbox builds an executable fake sandbox: exits 0 for --check, else
-// idles consuming stdin so the worker stays alive without emitting frames.
+// says its script loaded (one LOADED frame, codec's TestLoadedOKOnWire bytes,
+// so a create isn't held for PrepareWait) and idles consuming stdin, alive
+// without emitting anything more.
 func shimSandbox(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	p := filepath.Join(dir, "sandbox")
 	script := `#!/bin/sh
 if [ "$1" = "--check" ]; then exit 0; fi
+printf '\002\000\000\000\014\000'
 while read x; do :; done
 `
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
@@ -374,7 +378,8 @@ func TestCORSAllowlist(t *testing.T) {
 
 // TestCheckBestEffort ensures a write succeeds when the --check sandbox binary
 // is unavailable (exit 2 / cannot start): the compile pre-check is best-effort,
-// the runtime heal path is the trust boundary (M6).
+// the runtime heal path is the trust boundary (M6). A create doesn't run
+// --check (its own sandbox compiles it), so the write here is a PUT.
 func TestCheckBestEffort(t *testing.T) {
 	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
 	var cfg state.Config
@@ -397,7 +402,42 @@ func TestCheckBestEffort(t *testing.T) {
 
 	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"function update(p,c,i){return {lights:[]}}"}`)
 	if code != http.StatusCreated {
-		t.Fatalf("write with missing check binary = %d %s, want 201 (best-effort)", code, body)
+		t.Fatalf("create = %d %s, want 201", code, body)
+	}
+	code, body = do(t, ts, "PUT", "/v1/shader/1", `{"script":"function update(p,c,i){return {lights:[]}}"}`)
+	if code != http.StatusOK {
+		t.Fatalf("write with missing check binary = %d %s, want 200 (best-effort)", code, body)
+	}
+}
+
+// TestCreateWithoutSandbox: when the shader's own sandbox can't start, a
+// create still succeeds (best-effort, as the --check it replaces was), and
+// at once rather than after PrepareWait.
+func TestCreateWithoutSandbox(t *testing.T) {
+	cfgRaw := `{"id_width":1,"light_types":[{"name":"br30","channels":["red"]}],"lights":[{"id":1,"type":"br30"}]}`
+	var cfg state.Config
+	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	missing := filepath.Join(t.TempDir(), "no-such-sandbox")
+	mgr := scene.New(&cfg, []byte(cfgRaw), missing, func() string { return "" }, logger)
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.Run(ctx)
+	t.Cleanup(cancel)
+	ws := sink.NewWebSocketSink(mgr.Layout(), logger)
+	srv := New(mgr, &cfg, auth.Verifier(&auth.DevProvider{Name: "dev", Token: testDevToken}), newTestStore(t),
+		ws, logger, missing, func() string { return "" }, io.Discard, nil)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	start := time.Now()
+	code, body := do(t, ts, "POST", "/v1/scene/shader", `{"type":"js","script":"function update(p,c,i){return {lights:[]}}"}`)
+	if code != http.StatusCreated {
+		t.Fatalf("create with no sandbox = %d %s, want 201 (best-effort)", code, body)
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("create with no sandbox took %v", took)
 	}
 }
 

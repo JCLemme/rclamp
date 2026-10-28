@@ -657,6 +657,7 @@ multi-byte integer fields (explicit in the codec).
 | 0x09 | `SOCKETS` | sandbox→ | JSON: the shader's currently held sockets (§5.7); emitted on bind/close only |
 | 0x0A | `EVAL` | →sandbox | u32 req id (LE) + JS source: run in the shader's live context (POST `/v1/shader/{id}/eval`, §10.1); queue-full is answered `EVAL_RESP` busy at once |
 | 0x0B | `EVAL_RESP` | sandbox→ | u32 req id (LE) + u8 flags (bit0 ok · bit1 truncated · bit2 busy) + result/error string (≤64 KiB) |
+| 0x0C | `LOADED` | sandbox→ | u8 outcome (0 loaded · 1 didn't compile · 2 setup threw or left no `update`) + error string; one per `SET_SCRIPT`, after any `ERROR` for it (§10.1, write-time validation) |
 
 **STATUS payload** — one heartbeat every ~1 s (§5.2): `uptime_s` (u32 LE, seconds since the
 sandbox process started — wide enough that it cannot overflow in practice, ≈136 years),
@@ -953,9 +954,12 @@ failure; bodies `{"error": "…"}` and a machine `code` if needed.
 **Scheduled requests.** Any mutating scene route (and `POST /v1/shader/{id}/eval`) accepts
 an `X-Arclamp-Schedule` header — an RFC 3339 timestamp or integer milliseconds since the
 Unix epoch (UTC). With a future time the request is
-validated on arrival (bad bodies, unknown ids, and `--check` compile failures still fast-fail
+validated on arrival (bad bodies, unknown ids, and compile failures still fast-fail
 with their normal `4xx`), queued, and answered `202 {"id", "scheduled_at"}`; a time at or in
-the past schedules nothing — the request applies inline with its usual response. Times
+the past schedules nothing — the request applies inline with its usual response. A create
+starts its shader's sandbox and runs the script's setup on arrival, before the `202`; at the
+due time the shader only goes in, and renders on its first beat (write-time validation,
+below). Times
 normalize to UTC and truncate to milliseconds; **every request due at the same instant applies
 inside one scene transaction, so the batch lands atomically between two pump ticks** — no frame
 ever shows part of a batch, which is what makes co-scheduled choreography safe. Arrival order
@@ -969,10 +973,17 @@ in the audit log (success) and server log (failure); the queue is in-memory (a r
 pending jobs) and bounded at 1024 jobs / 24 h horizon (`429 schedule_full`, `400 bad_schedule`).
 
 **Write-time shader validation.** `POST /v1/scene/shader` and `PUT /v1/shader/{id}`
-compile the submitted JS **before accepting** it. The orchestrator spawns the already
-built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript` over
+compile the submitted JS **before accepting** it. For a PUT the orchestrator spawns the
+already built sandbox binary in `--check` mode (fresh V8 isolate, `CompileUnboundScript` over
 `prelude + script`, exit 0/1 with the `JSError` on the first syntax/compile failure →
-`400`, `code: "js_compile"`). This deliberately keeps **V8 out of the orchestrator
+`400`, `code: "js_compile"`). A create compiles in the shader's own sandbox instead: the
+orchestrator starts it outside the scene, sends `SET_SCRIPT` with no `initial_state`, and
+waits for its `LOADED` (§7.2) before the shader goes in. A compile failure is the same
+`400 js_compile`, and that sandbox is stopped; a script whose setup throws goes in errored,
+as it always has; with no sandbox, or no `LOADED` within 5 s, it goes in anyway, still
+starting. Outside the scene the sandbox has no input and gets no beats, so once its setup
+has run it waits; in the scene it renders on its first beat, instead of the room's output
+holding through a cold start (hundreds of ms on the Pi). This deliberately keeps **V8 out of the orchestrator
 process**: linking a ~100 MB CGO/V8 runtime into the long-lived control process adds a
 second, larger crash surface and slows every build for one convenience. Spawn+compile ≈
 30–150 ms per write, fine on an interactive edit path; if it's down the write still

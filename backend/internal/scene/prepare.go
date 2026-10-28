@@ -1,0 +1,106 @@
+package scene
+
+import (
+	"fmt"
+	"time"
+
+	"arclamp/internal/codec"
+)
+
+// A shader started before it goes in. PrepareShader starts the shader's
+// sandbox and waits for its script to load while the shader is still outside
+// the scene: it has no input and the pump doesn't beat it, so once its setup
+// has run the sandbox waits. Tx.AddPrepared then puts it in, which is only
+// bookkeeping, and the shader renders on its first beat in the scene instead
+// of after a cold start (hundreds of ms on the Pi, with the room's output
+// held meanwhile). Its setup runs when it's prepared, however long before it
+// goes in: a scheduled create prepares on arrival.
+
+// loadResult is how a worker's first script load went.
+type loadResult struct {
+	outcome   uint8 // codec.Loaded*
+	msg       string
+	noProcess bool // no sandbox process could be started to load it
+}
+
+// CompileError is a script PrepareShader's sandbox couldn't compile.
+type CompileError struct{ Msg string }
+
+func (e *CompileError) Error() string { return "script failed to compile: " + e.Msg }
+
+// PreparedShader is a shader whose sandbox is started but which isn't in the
+// scene: put it in with Tx.AddPrepared, or stop it with Discard.
+type PreparedShader struct {
+	m *Manager
+	n *node
+	// settled is set once the shader is added or discarded; Manager lock.
+	settled bool
+}
+
+// PrepareShader starts a shader's sandbox and returns once the script has
+// loaded, or failed to set up (the shader then goes in errored, as a cold
+// start would leave it), or there's no process to load it, or PrepareWait
+// has passed (it goes on starting). Only a script that doesn't compile is an
+// error, a *CompileError, and its sandbox is stopped.
+func (m *Manager) PrepareShader(typ, script, user string) (*PreparedShader, error) {
+	if typ != TypeJS {
+		return nil, fmt.Errorf("unsupported shader type %q (only %q can be created)", typ, TypeJS)
+	}
+	m.mu.Lock()
+	n := newNode(m.nextID, typ, user)
+	m.nextID++
+	n.setScript(script)
+	startWorker(m, n)
+	m.prepared[n] = struct{}{}
+	m.mu.Unlock()
+	p := &PreparedShader{m: m, n: n}
+
+	wait := time.NewTimer(m.PrepareWait)
+	defer wait.Stop()
+	select {
+	case res := <-n.w.loaded:
+		switch {
+		case res.noProcess:
+			m.Logger.Warn("prepared shader has no sandbox", "shader", n.id, "err", res.msg)
+		case res.outcome == codec.LoadedCompile:
+			p.Discard()
+			return nil, &CompileError{Msg: res.msg}
+		}
+	case <-wait.C:
+		m.Logger.Warn("prepared shader still loading; adding it anyway", "shader", n.id, "waited", m.PrepareWait)
+	case <-n.w.done:
+	}
+	return p, nil
+}
+
+// ID is the shader's id, in the scene once it's added.
+func (p *PreparedShader) ID() int64 { return p.n.id }
+
+// Discard stops a prepared shader that won't go in. A no-op once it has been
+// added or discarded.
+func (p *PreparedShader) Discard() {
+	m := p.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if p.settled {
+		return
+	}
+	p.settled = true
+	delete(m.prepared, p.n)
+	p.n.w.sendCmd(cmdStop)
+	p.n.logs.close()
+}
+
+// addPreparedLocked is Tx.AddPrepared.
+func (m *Manager) addPreparedLocked(p *PreparedShader, position int) (int64, bool) {
+	if p.m != m || p.settled {
+		return 0, false
+	}
+	p.settled = true
+	delete(m.prepared, p.n)
+	// To anyone looking at the scene, it was created when it went in.
+	now := time.Now().UTC().Format(time.RFC3339)
+	p.n.createdAt, p.n.modifiedAt = now, now
+	m.insertLocked(p.n, position)
+	return p.n.id, true
+}

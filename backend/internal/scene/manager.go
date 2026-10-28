@@ -54,6 +54,11 @@ type Manager struct {
 	// next script change). Default 15m; tests shrink it.
 	LKGClean time.Duration
 
+	// PrepareWait is how long PrepareShader waits for a sandbox to load its
+	// script before handing the shader back anyway, still starting (prepare.go).
+	// Default 5s; tests shrink it.
+	PrepareWait time.Duration
+
 	nextID int64
 
 	mu        sync.Mutex
@@ -61,6 +66,9 @@ type Manager struct {
 	boxes     []*Mailbox
 	sinkChans []chan *state.State
 	sinkDefs  []sink.Sink
+	// prepared holds the shaders PrepareShader started that are not in the
+	// scene yet: shutdown and RestartAll reach their workers through it.
+	prepared map[*node]struct{}
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -93,6 +101,11 @@ func New(cfg *state.Config, configRaw []byte, sandboxBin string, prel func() str
 		sinkCancel: sinkCancel,
 		StopGrace:  time.Second,
 		LKGClean:   15 * time.Minute,
+
+		// The time a create's write-time compile check was given (api).
+		PrepareWait: 5 * time.Second,
+		prepared:    map[*node]struct{}{},
+
 		// Respn defaults (clean-todo #35): 100ms base, 5s cap, 8 failed
 		// starts before the node stops retrying. Tests override.
 		BackoffBase:  100 * time.Millisecond,
@@ -250,6 +263,9 @@ func (m *Manager) RestartAll() {
 			n.w.sendCmd(cmdRestart)
 		}
 	}
+	for n := range m.prepared {
+		n.w.sendCmd(cmdRestart)
+	}
 	m.mu.Unlock()
 }
 
@@ -265,13 +281,16 @@ func (m *Manager) RegisterSink(s sink.Sink) {
 	go s.Run(m.sinkCtx, ch)
 }
 
-// shutdown asks every worker to stop its process.
+// shutdown asks every worker to stop its process, prepared shaders' too.
 func (m *Manager) shutdown() {
 	m.mu.Lock()
 	for _, n := range m.nodes {
 		if !n.isRoom && n.w != nil {
 			n.w.sendCmd(cmdStop)
 		}
+	}
+	for n := range m.prepared {
+		n.w.sendCmd(cmdStop)
 	}
 	m.mu.Unlock()
 }
@@ -474,6 +493,14 @@ func (m *Manager) addShaderLocked(typ, script string, position int, user string)
 	m.nextID++
 	n := newNode(sid, typ, user)
 	n.setScript(script)
+	m.insertLocked(n, position)
+	startWorker(m, n)
+	return sid, nil
+}
+
+// insertLocked puts a node in the scene at position, clamped to [1, len],
+// with a fresh output mailbox. Callers hold the scene lock.
+func (m *Manager) insertLocked(n *node, position int) {
 	if position < 1 {
 		position = 1
 	}
@@ -492,8 +519,6 @@ func (m *Manager) addShaderLocked(typ, script string, position int, user string)
 	its = append(its, m.nodes[position:]...)
 	m.nodes = its
 	m.rebuildMailboxesLocked()
-	startWorker(m, n)
-	return sid, nil
 }
 
 // DeleteShader removes a shader (roomtone cannot be removed).

@@ -88,6 +88,11 @@ type worker struct {
 	consecFail   int
 	nextRespawn  time.Time
 	pendingStart bool
+
+	// loaded says how the first script load went (a LOADED frame, or no
+	// process to load it), for PrepareShader, which waits on it. Cap 1 and
+	// written without blocking, so later loads (reloads, respawns) are dropped.
+	loaded chan loadResult
 }
 
 func newWorker(mgr *Manager, n *node) *worker {
@@ -98,6 +103,15 @@ func newWorker(mgr *Manager, n *node) *worker {
 		frames: make(chan codec.Frame, 64),
 		ctrl:   make(chan struct{}, 1),
 		done:   make(chan struct{}),
+		loaded: make(chan loadResult, 1),
+	}
+}
+
+// reportLoaded hands a load result to PrepareShader, if nothing has yet.
+func (w *worker) reportLoaded(res loadResult) {
+	select {
+	case w.loaded <- res:
+	default:
 	}
 }
 
@@ -370,12 +384,14 @@ func (w *worker) spawn() {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		w.mgr.Logger.Error("sandbox stdin pipe", "shader", w.n.id, "err", err)
+		w.reportLoaded(loadResult{noProcess: true, msg: err.Error()})
 		return
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		w.mgr.Logger.Error("sandbox stdout pipe", "shader", w.n.id, "err", err)
 		stdin.Close()
+		w.reportLoaded(loadResult{noProcess: true, msg: err.Error()})
 		return
 	}
 	gen := w.gen.Add(1)
@@ -386,6 +402,7 @@ func (w *worker) spawn() {
 	w.n.uptime.Store(0)
 	if err := cmd.Start(); err != nil {
 		w.mgr.Logger.Error("start sandbox", "shader", w.n.id, "err", err)
+		w.reportLoaded(loadResult{noProcess: true, msg: err.Error()})
 		return
 	}
 	procExit := make(chan struct{})
@@ -512,5 +529,11 @@ func (w *worker) handleFrame(f codec.Frame) {
 		// Sandbox ready; script already pushed at spawn.
 	case codec.TypeEvalResp:
 		w.handleEvalResp(f.Payload)
+	case codec.TypeLoaded:
+		// After any ERROR for the same script (the sandbox sends that first),
+		// so a setup failure has already marked the shader errored.
+		if outcome, msg, err := codec.ParseLoaded(f.Payload); err == nil {
+			w.reportLoaded(loadResult{outcome: outcome, msg: msg})
+		}
 	}
 }

@@ -241,12 +241,18 @@ Request:
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `type` | string | yes | `"js"` only (the only creatable type today; anything else → `400 bad_type`) |
-| `script` | string | yes | compiled by the sandbox (`--check`) before acceptance |
+| `script` | string | yes | loaded by the shader's own sandbox before acceptance (below) |
 | `position` | `int` \| `"top"` \| `"bottom"` \| `null` | no | default `"bottom"` |
 
 Position semantics: `"top"` inserts at index 1 (immediately after roomtone); `"bottom"`
 and any unrecognized string append at the end; integers are clamped to `[1, len(scene)]`
 (0 behaves as 1).
+
+The shader's sandbox starts, compiles the script and runs its setup before the shader goes
+into the scene, so it renders on its first beat there. The response waits for that: a
+sandbox start, at most 5 s, after which the shader goes in still starting. A script whose
+setup throws still goes in, errored. With `X-Arclamp-Schedule` the start and setup happen on
+arrival, before the `202`, and the shader goes in at the due time.
 
 | Status | Body |
 |---|---|
@@ -662,7 +668,7 @@ All error bodies are `{ "error": string, "code": string }` (§3.1).
 | Status | Code | Trigger |
 |---|---|---|
 | `400` | `bad_body` | malformed JSON; missing required field (`muted`, `mask`); `mask` names an unknown light |
-| `400` | `js_compile` | script failed sandbox `--check` compile |
+| `400` | `js_compile` | script failed to compile (a PUT's sandbox `--check`; a create's own sandbox) |
 | `400` | `bad_template` | roomtone PUT names an unknown light id or channel |
 | `400` | `bad_name` | token name fails `^[a-z0-9-]{1,24}$`, or negative expiry |
 | `400` | `bad_id` | empty token id path segment |

@@ -32,6 +32,13 @@ func (tx *Tx) AddShader(typ, script string, position int, user string) (int64, e
 	return tx.m.addShaderLocked(typ, script, position, user)
 }
 
+// AddPrepared puts a prepared shader (PrepareShader) in at the given
+// position, clamped as in AddShader, and returns its id; false if it was
+// already added or discarded. Its sandbox is already running.
+func (tx *Tx) AddPrepared(p *PreparedShader, position int) (int64, bool) {
+	return tx.m.addPreparedLocked(p, position)
+}
+
 // DeleteShader removes a shader (roomtone cannot be removed).
 func (tx *Tx) DeleteShader(id int64) bool { return tx.m.deleteShaderLocked(id) }
 

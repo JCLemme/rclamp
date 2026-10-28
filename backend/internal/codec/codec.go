@@ -22,6 +22,7 @@ const (
 	TypeSockets   = 0x09 // sandbox ->        sockets the shader holds (additive)
 	TypeEval      = 0x0A // -> sandbox        u32 req id + JS source to run (additive)
 	TypeEvalResp  = 0x0B // sandbox ->        u32 req id + u8 flags + result string
+	TypeLoaded    = 0x0C // sandbox ->        u8 outcome + message: how a SET_SCRIPT went (additive)
 )
 
 // Frame is a decoded envelope.
@@ -141,4 +142,28 @@ func ParseEvalResp(p []byte) (id uint32, flags uint8, msg string, err error) {
 		return 0, 0, "", fmt.Errorf("eval response payload short")
 	}
 	return binary.LittleEndian.Uint32(p), p[4], string(p[5:]), nil
+}
+
+// LOADED outcomes: how the sandbox's last SET_SCRIPT went. The sandbox sends
+// one LOADED for every SET_SCRIPT, after any ERROR it sent for it.
+const (
+	LoadedOK      = 0 // compiled, ran its setup, and has an update()
+	LoadedCompile = 1 // didn't compile; the message is the error
+	LoadedSetup   = 2 // compiled, but setup threw or left no update(); the message is the error
+)
+
+// LoadedPayload builds a LOADED payload: the outcome (u8), then the message.
+func LoadedPayload(outcome uint8, msg string) []byte {
+	b := make([]byte, 1+len(msg))
+	b[0] = outcome
+	copy(b[1:], msg)
+	return b
+}
+
+// ParseLoaded splits a LOADED payload.
+func ParseLoaded(p []byte) (outcome uint8, msg string, err error) {
+	if len(p) < 1 {
+		return 0, "", fmt.Errorf("loaded payload short")
+	}
+	return p[0], string(p[1:]), nil
 }

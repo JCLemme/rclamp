@@ -571,6 +571,7 @@ func (r *Runner) applyScript(raw []byte) {
 		}
 	}
 	r.logInfo("shader loaded")
+	_ = r.writeOut(codec.TypeLoaded, codec.LoadedPayload(codec.LoadedOK, ""))
 }
 
 // parseScriptPayload decodes the §7.2 SET_SCRIPT payload: shader_id (u32 LE),
@@ -615,11 +616,19 @@ func (r *Runner) setUpdate(fn *v8.Function) {
 	r.updateFn = fn
 }
 
+// failStatus reports a script that didn't load (kind "compile" or "setup"):
+// ERROR first, so the orchestrator has marked the shader errored before the
+// LOADED that follows says why.
 func (r *Runner) failStatus(kind string, err error) {
 	r.setUpdate(nil)
 	r.failed = true
 	r.logErrorf("shader %s error: %v", kind, err)
 	_ = r.writeOut(codec.TypeError, []byte(err.Error()))
+	outcome := uint8(codec.LoadedSetup)
+	if kind == "compile" {
+		outcome = codec.LoadedCompile
+	}
+	_ = r.writeOut(codec.TypeLoaded, codec.LoadedPayload(outcome, err.Error()))
 }
 
 func (r *Runner) logInfo(msg string) { _ = r.writeOut(codec.TypeLog, []byte(msg)) }

@@ -51,11 +51,13 @@ type opResult struct {
 // call would deadlock. audit and reply run after the transaction (no scene
 // lock held): audit emits the §11 audit line from results apply captured;
 // reply writes the inline (unscheduled) response and is unused for
-// scheduled jobs.
+// scheduled jobs. discard, if set, releases what the op holds when it's
+// turned away unapplied (a full queue): a create's prepared shader.
 type schedOp struct {
-	apply func(tx *scene.Tx) opResult
-	audit func(res opResult)
-	reply func(w http.ResponseWriter, res opResult)
+	apply   func(tx *scene.Tx) opResult
+	audit   func(res opResult)
+	reply   func(w http.ResponseWriter, res opResult)
+	discard func()
 }
 
 // evalSchedOp is a scheduled eval. It cannot join the scene transaction
@@ -138,10 +140,20 @@ func (s *Server) scheduleOrApply(w http.ResponseWriter, r *http.Request, actor a
 		writeErr(w, http.StatusBadRequest, "bad_schedule", err.Error())
 		return
 	}
-	if ok {
+	s.scheduleOrApplyAt(w, actor, due, ok, op)
+}
+
+// scheduleOrApplyAt is scheduleOrApply with the schedule already read, for a
+// handler that reads it before slow work (createShader). A due time that has
+// passed since is still queued, and fires at once.
+func (s *Server) scheduleOrApplyAt(w http.ResponseWriter, actor auth.Identity, due time.Time, scheduled bool, op *schedOp) {
+	if scheduled {
 		j := &scheduledJob{due: due, actor: actor, op: op}
 		id, enq := s.sched.enqueue(j)
 		if !enq {
+			if op.discard != nil {
+				op.discard()
+			}
 			writeErr(w, http.StatusTooManyRequests, "schedule_full", "too many scheduled requests queued")
 			return
 		}
