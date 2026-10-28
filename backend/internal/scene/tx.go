@@ -62,3 +62,12 @@ func (tx *Tx) SetMuted(id int64, muted bool) bool { return tx.m.setMutedLocked(i
 // SetMask replaces the lights a shader may not change; an empty list clears
 // the mask. Callers check the ids are lights.
 func (tx *Tx) SetMask(id int64, lights []int) bool { return tx.m.setMaskLocked(id, lights) }
+
+// EvalForFrame queues code for shader id's sandbox, to run before its render
+// of frame (ms since 1970): a scheduled eval in its frame, as the frame's
+// scene changes are (§10.1). It fails at once as Eval does (no such shader,
+// the room tone, no sandbox); otherwise Wait has its outcome. Evals can't
+// join the transaction itself: they run in the shader's own process.
+func (tx *Tx) EvalForFrame(id int64, code string, frame int64) (*PendingEval, error) {
+	return tx.m.evalForFrameLocked(id, code, frame)
+}

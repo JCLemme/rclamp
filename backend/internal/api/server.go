@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"arclamp/internal/auth"
@@ -41,6 +42,11 @@ type Server struct {
 
 	// sched is the X-Arclamp-Schedule queue (schedule.go).
 	sched *scheduler
+
+	// auditMu serializes audit lines: they come from handlers, the frame
+	// hook and scheduled evals finishing, and the writer needn't be safe for
+	// concurrent use.
+	auditMu sync.Mutex
 
 	// The event streams' watchers (events.go).
 	sceneEvents, healthEvents *watch
@@ -295,7 +301,9 @@ func (s *Server) auditLine(id auth.Identity, action string, extra map[string]any
 	}
 	if s.audit != nil {
 		b, _ := json.Marshal(rec)
+		s.auditMu.Lock()
 		s.audit.Write(append(b, '\n'))
+		s.auditMu.Unlock()
 	}
 	return rec
 }

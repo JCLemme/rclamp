@@ -71,6 +71,12 @@ type worker struct {
 	evalQ       []*evalReq
 	evalPending map[uint32]*evalReq
 	evalSeq     uint32
+	// frameEvalQ holds scheduled evals (Tx.EvalForFrame), each for a frame:
+	// written just ahead of that frame's RENDER, so the sandbox runs it
+	// before rendering the frame (§10.1). Under qmu. pushedFrame is the
+	// frame of the last RENDER written (run loop only).
+	frameEvalQ  []*evalReq
+	pushedFrame int64
 
 	cmdMu    sync.Mutex
 	proc     *exec.Cmd
@@ -200,6 +206,8 @@ func (w *worker) drainCmds() (stopped bool) {
 			w.render = nil
 			w.qmu.Unlock()
 			if req != nil {
+				// Scheduled evals for this frame (or one before) go first.
+				w.dispatchFrameEvals(req.frame)
 				w.pushRender(req)
 			}
 		case cmdStop:
@@ -207,6 +215,10 @@ func (w *worker) drainCmds() (stopped bool) {
 			return true
 		}
 	}
+	// A scheduled eval whose frame has had its render, or that no render
+	// came for (a shader that isn't rendering: erroring, restarting), goes
+	// now rather than waiting on one.
+	w.dispatchFrameEvals(max(w.pushedFrame, time.Now().UnixMilli()-2*frameInterval.Milliseconds()))
 	// Evals ride the same wake as commands; ordered after them, so a script
 	// change is written (and replays) before any new statement runs.
 	w.dispatchEvals()
@@ -327,6 +339,7 @@ func (w *worker) pushRender(req *renderReq) {
 		return
 	}
 	w.write(codec.TypeRender, codec.RenderPayload(req.frame, packed))
+	w.pushedFrame = req.frame
 }
 
 func (w *worker) run(ctx context.Context) {

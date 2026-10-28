@@ -238,3 +238,67 @@ func TestScheduledAddIsInItsFrame(t *testing.T) {
 	}
 	t.Logf("due %v: first in frame %d, its frame %d", due.Format("15:04:05.000"), first, want)
 }
+
+// TestScheduledEvalsAreInTheirFrames: an eval queued for a frame
+// (Tx.EvalForFrame) runs before the shader renders that frame, so the frame
+// shows what it set: neither the frame before (early) nor only the one
+// after (late). Five evals, one a frame, each setting what the shader
+// shows: every frame sent shows exactly the evals due by it. The sandbox's
+// select picks at random between an eval and a render waiting together, so
+// a frame that went the wrong way would show the value before.
+func TestScheduledEvalsAreInTheirFrames(t *testing.T) {
+	m := managerWithBin(t, sandboxBin)
+	sk := &stampSink{}
+	m.RegisterSink(sk)
+	runManager(t, m)
+	poll(t, 5*time.Second, "the room sent nothing", func() bool { return len(sk.since(time.Time{})) > 0 })
+	p, err := m.PrepareShader(TypeJS, `
+let k = 0;
+function update(prev, current_time, initial_time) {
+  return { lights: [{ id: 1, channels: { cold: k } }] };
+}
+`, "test", Initial{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	m.Transact(func(tx *Tx) { id, _ = tx.AddPrepared(p, tx.Len()) })
+	time.Sleep(time.Second)
+
+	const evals = 5
+	step := frameInterval.Milliseconds()
+	start := FrameFor(time.Now().Add(500 * time.Millisecond)).UnixMilli()
+	// Each eval for the first frame at or after its target, so a frame the
+	// pump skipped still gets its eval, with the next one.
+	next := 0
+	m.SetFrameHook(func(tx *Tx, frame time.Time) func() {
+		f := frame.UnixMilli()
+		for next < evals && start+int64(next)*step <= f {
+			next++
+			if _, err := tx.EvalForFrame(id, fmt.Sprintf("k = %d", next), f); err != nil {
+				t.Errorf("frame %d: %v", f, err)
+			}
+		}
+		return nil
+	})
+	time.Sleep(time.Until(time.UnixMilli(start)) + 500*time.Millisecond)
+
+	// A frame not made in time is held, never sent; every one that was
+	// shows the evals due by it.
+	sent := 0
+	for _, f := range sk.since(time.UnixMilli(start - 10*step)) {
+		want := float32(0)
+		if f.stamp >= start {
+			want = float32(min(evals, (f.stamp-start)/step+1))
+		}
+		if f.stamp < start+evals*step && f.stamp >= start {
+			sent++
+		}
+		if got := f.ch["cold"]; got != want {
+			t.Errorf("frame %d (%+d ms from the first eval's): shows k = %v, want %v", f.stamp, f.stamp-start, got, want)
+		}
+	}
+	if sent < 3 {
+		t.Fatalf("only %d of the %d frames with an eval went out: too busy to tell", sent, evals)
+	}
+}

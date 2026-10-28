@@ -175,9 +175,10 @@ func TestEmplaceRefusedChangesNothing(t *testing.T) {
 	}
 }
 
-// TestEmplaceEvalTimer: emplacing the eval the timer was set for doesn't
-// fire the next one early.
-func TestEmplaceEvalTimer(t *testing.T) {
+// TestEmplaceEval: an emplaced eval never runs, and the one after it runs in
+// its own frame: taken at that frame's start, at most a frame before it's
+// due, never at the emplaced one's.
+func TestEmplaceEval(t *testing.T) {
 	sc := emplaceScheduler(t)
 	var mu sync.Mutex
 	var ran []time.Time
@@ -198,8 +199,9 @@ func TestEmplaceEvalTimer(t *testing.T) {
 	time.Sleep(time.Until(second) + 200*time.Millisecond)
 	mu.Lock()
 	defer mu.Unlock()
-	if len(ran) != 1 || ran[0].Before(second) {
-		t.Fatalf("evals ran at %v, want one, at or after %v", ran, second)
+	const frame = 10 * time.Millisecond // the pump's frame interval
+	if earliest := second.Add(-frame); len(ran) != 1 || ran[0].Before(earliest) {
+		t.Fatalf("evals ran at %v, want one, in its frame (from %v)", ran, earliest)
 	}
 }
 

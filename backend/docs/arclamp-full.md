@@ -989,10 +989,15 @@ shows part of it, and a change due at T+5 ms is in the frame sent at T+10 exactl
 had been made long before. A create starts its shader's sandbox, runs the script's setup
 and a few warm-up renders on arrival, before the `202`; at its frame the shader only goes
 in, and renders in that frame's chain like any other (write-time validation, below). An
-unscheduled change lands in the first chain that starts after it. A scheduled eval is the
-one exception to the transaction: evals run in the shader's own sandbox process, so a
-scheduled eval runs in its shader's sandbox at its due time, after the frame's changes, one
-eval after another in arrival order. Failure modes: identity is captured at
+unscheduled change lands in the first chain that starts after it. A scheduled eval can't
+join the transaction (evals run in the shader's own sandbox process), but it's in its frame
+too: taken at the same chain start, written to the sandbox just ahead of that frame's
+RENDER, and run by the sandbox before it renders the frame (it numbers what it reads, so
+an EVAL read before a RENDER runs before it). The frame's render sees what the eval set,
+beside the frame's scene changes; co-scheduled evals run one after another, in arrival
+order. A shader busy with an earlier frame runs it before its next render; one that isn't
+rendering (erroring, restarting) gets it within a couple of frames. Failure modes: identity
+is captured at
 schedule time and the job fires even if the token is revoked later; a job that fails at fire
 time (e.g. its shader was deleted meanwhile) has no HTTP response to answer with, so it lands
 in the audit log (success) and server log (failure); the queue is in-memory (a restart drops

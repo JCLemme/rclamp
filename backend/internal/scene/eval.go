@@ -30,6 +30,7 @@ type EvalResult struct {
 type evalReq struct {
 	code  string
 	reply chan evalReply
+	frame int64 // a scheduled eval's frame (ms since 1970; Tx.EvalForFrame), else 0
 }
 
 type evalReply struct {
@@ -62,6 +63,40 @@ func (m *Manager) Eval(ctx context.Context, id int64, code string) (EvalResult, 
 	}
 	q := &evalReq{code: code, reply: make(chan evalReply, 1)}
 	w.sendEval(q)
+	return w.await(ctx, q)
+}
+
+// PendingEval is an eval queued for a frame (Tx.EvalForFrame): Wait has its
+// outcome once the sandbox has run it.
+type PendingEval struct {
+	w *worker
+	q *evalReq
+}
+
+// Wait is the eval's outcome, or ctx's error if that ends first.
+func (p *PendingEval) Wait(ctx context.Context) (EvalResult, error) {
+	return p.w.await(ctx, p.q)
+}
+
+// evalForFrameLocked queues code for shader id's sandbox, to run before its
+// render of frame (Tx.EvalForFrame). Caller holds m.mu.
+func (m *Manager) evalForFrameLocked(id int64, code string, frame int64) (*PendingEval, error) {
+	n := m.nodeAt(id)
+	switch {
+	case n == nil:
+		return nil, ErrNotFound
+	case n.isRoom:
+		return nil, ErrRoomtone
+	case n.w == nil:
+		return nil, ErrNoSandbox
+	}
+	q := &evalReq{code: code, reply: make(chan evalReply, 1), frame: frame}
+	n.w.sendFrameEval(q)
+	return &PendingEval{w: n.w, q: q}, nil
+}
+
+// await waits for q's answer, the worker's exit, or ctx.
+func (w *worker) await(ctx context.Context, q *evalReq) (EvalResult, error) {
 	select {
 	case rep := <-q.reply:
 		return rep.res, rep.err
@@ -90,14 +125,50 @@ func (w *worker) sendEval(q *evalReq) {
 	}
 }
 
+// sendFrameEval queues a scheduled eval for its frame (frameEvalQ).
+func (w *worker) sendFrameEval(q *evalReq) {
+	w.qmu.Lock()
+	w.frameEvalQ = append(w.frameEvalQ, q)
+	w.qmu.Unlock()
+	select {
+	case w.ctrl <- struct{}{}:
+	default:
+	}
+}
+
 // dispatchEvals writes every queued eval to the current process (run loop
-// only). With no process (backoff pending, start failure) the eval fails at
-// once rather than waiting for a spawn that may never come.
+// only).
 func (w *worker) dispatchEvals() {
 	w.qmu.Lock()
 	qs := w.evalQ
 	w.evalQ = nil
 	w.qmu.Unlock()
+	w.dispatch(qs)
+}
+
+// dispatchFrameEvals writes the scheduled evals for frames up to upTo, in
+// the order they were queued, keeping the rest for their own frames (run
+// loop only).
+func (w *worker) dispatchFrameEvals(upTo int64) {
+	w.qmu.Lock()
+	var qs []*evalReq
+	var kept []*evalReq
+	for _, q := range w.frameEvalQ {
+		if q.frame <= upTo {
+			qs = append(qs, q)
+		} else {
+			kept = append(kept, q)
+		}
+	}
+	w.frameEvalQ = kept
+	w.qmu.Unlock()
+	w.dispatch(qs)
+}
+
+// dispatch writes evals to the current process (run loop only). With no
+// process (backoff pending, start failure) each fails at once rather than
+// waiting for a spawn that may never come.
+func (w *worker) dispatch(qs []*evalReq) {
 	for _, q := range qs {
 		if w.proc == nil {
 			q.answer(EvalResult{}, ErrNoSandbox)

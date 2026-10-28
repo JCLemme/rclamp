@@ -206,6 +206,9 @@ way they race, the scene ends as the replacement leaves it. An emplace stands ev
 own request is superseded, so a chain of them, each emplacing the one before, ends at its
 newest.
 
+A scheduled eval is in its frame, as a scheduled scene change is: its shader's sandbox runs
+it before rendering that frame, so the frame shows what it set.
+
 ---
 
 ## 4. Endpoints

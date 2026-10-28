@@ -20,10 +20,11 @@ import (
 // pump applies every scene mutation due by a frame at the start of the chain
 // that makes it, which is up to a frame before the due time (frameHook), in
 // arrival order and in one transaction, so the frame shows the whole batch
-// and no frame shows part of it. Eval jobs are the exception: evals run in
-// the shader's own sandbox process and cannot join the scene transaction, so
-// a scheduled eval queues to its shader at its due time and holds ordering
-// within that one shader only. The queue is in-memory: a restart drops
+// and no frame shows part of it. Evals run in the shader's own sandbox
+// process and can't join the transaction, but they're in their frame too:
+// taken at the same frame start, and run by the sandbox before it renders
+// that frame (Tx.EvalForFrame), so the frame's render sees what they set,
+// beside the frame's scene changes. The queue is in-memory: a restart drops
 // pending jobs.
 //
 // Emplacing: a request may name itself (X-Arclamp-Schedule-Id, the sender's
@@ -92,10 +93,10 @@ type schedOp struct {
 }
 
 // evalSchedOp is a scheduled eval. It cannot join the scene transaction
-// (§10.1), so it fires separately, at its due time, into the shader's eval
-// queue; co-scheduled evals run one after another, in arrival order. audit
-// runs after the eval completes, whatever the outcome — the record is the
-// statement that ran.
+// (§10.1); it's queued to its shader at its frame's start, and the sandbox
+// runs it before rendering that frame. Co-scheduled evals run one after
+// another, in arrival order. audit runs after the eval completes, whatever
+// the outcome — the record is the statement that ran.
 type evalSchedOp struct {
 	shader int64
 	code   string
@@ -125,19 +126,16 @@ type schedNames struct {
 	id, emplace string
 }
 
-// scheduler is the server's due-time queue. Scene mutations wait in ops for
-// the pump's frame hook; evals wait in jobs, which one lazily started
-// goroutine fires; enqueue only sorts and wakes.
+// scheduler is the server's due-time queue. Scene mutations wait in ops and
+// evals in jobs, both for the pump's frame hook; enqueue only sorts.
 type scheduler struct {
 	mgr    *scene.Manager
 	logger *slog.Logger
 
-	mu      sync.Mutex
-	ops     []*scheduledJob // scene mutations, sorted by due, ties in arrival order
-	jobs    []*scheduledJob // evals, the same
-	wake    chan struct{}
-	started bool
-	nextID  uint64
+	mu     sync.Mutex
+	ops    []*scheduledJob // scene mutations, sorted by due, ties in arrival order
+	jobs   []*scheduledJob // evals, the same
+	nextID uint64
 	// named are the queued jobs with an X-Arclamp-Schedule-Id; tombs the
 	// ids emplaced, each till it's forgotten, oldest first in tombOrder.
 	named     map[jobName]*scheduledJob
@@ -149,7 +147,6 @@ func newScheduler(mgr *scene.Manager, logger *slog.Logger) *scheduler {
 	sc := &scheduler{
 		mgr:    mgr,
 		logger: logger,
-		wake:   make(chan struct{}, 1),
 		named:  map[jobName]*scheduledJob{},
 		tombs:  map[jobName]time.Time{},
 	}
@@ -157,36 +154,80 @@ func newScheduler(mgr *scene.Manager, logger *slog.Logger) *scheduler {
 	return sc
 }
 
-// frameHook applies, at a frame's start, every scene mutation due by the
-// frame its chain makes, in arrival order, through the pump's transaction;
-// audit lines and failures are logged after it. Called by the pump with the
-// scene lock held: only tx may touch the scene.
-func (sc *scheduler) frameHook(tx *scene.Tx, frame time.Time) func() {
-	sc.mu.Lock()
+// takeDue takes the jobs due by frame off the front of list (sc.mu held).
+func (sc *scheduler) takeDue(list *[]*scheduledJob, frame time.Time) []*scheduledJob {
 	n := 0
-	for n < len(sc.ops) && !sc.ops[n].due.After(frame) {
+	for n < len(*list) && !(*list)[n].due.After(frame) {
 		n++
 	}
 	if n == 0 {
-		sc.mu.Unlock()
 		return nil
 	}
-	due := sc.ops[:n]
-	sc.ops = append([]*scheduledJob(nil), sc.ops[n:]...)
+	due := (*list)[:n]
+	*list = append([]*scheduledJob(nil), (*list)[n:]...)
 	sc.forget(due)
-	sc.mu.Unlock()
+	return due
+}
 
-	for _, j := range due {
+// frameHook applies, at a frame's start, every scene mutation due by the
+// frame its chain makes, in arrival order, through the pump's transaction,
+// and queues every eval due by it to its shader, to run before the shader
+// renders the frame; audit lines and failures are logged after (an eval's
+// once it's run). Called by the pump with the scene lock held: only tx may
+// touch the scene.
+func (sc *scheduler) frameHook(tx *scene.Tx, frame time.Time) func() {
+	sc.mu.Lock()
+	ops := sc.takeDue(&sc.ops, frame)
+	evals := sc.takeDue(&sc.jobs, frame)
+	sc.mu.Unlock()
+	if len(ops) == 0 && len(evals) == 0 {
+		return nil
+	}
+
+	for _, j := range ops {
 		j.res = j.op.apply(tx)
 	}
+	type queued struct {
+		j   *scheduledJob
+		p   *scene.PendingEval
+		err error
+	}
+	qs := make([]queued, len(evals))
+	for i, j := range evals {
+		p, err := tx.EvalForFrame(j.eval.shader, j.eval.code, frame.UnixMilli())
+		qs[i] = queued{j, p, err}
+	}
 	return func() {
-		for _, j := range due {
+		for _, j := range ops {
 			j.op.audit(j.res)
 			if j.res.status >= 400 {
 				sc.logger.Warn("scheduled mutation failed", "job", j.id, "user", j.actor.Name(),
 					"status", j.res.status, "code", j.res.code, "err", j.res.msg)
 			}
 		}
+		for _, q := range qs {
+			go sc.evalRan(q.j, q.p, q.err)
+		}
+	}
+}
+
+// evalRan waits for a scheduled eval queued for its frame, then audits it
+// and logs a failure.
+func (sc *scheduler) evalRan(j *scheduledJob, p *scene.PendingEval, err error) {
+	var res scene.EvalResult
+	if err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), evalTimeout)
+		res, err = p.Wait(ctx)
+		cancel()
+	}
+	j.eval.audit()
+	switch {
+	case err != nil:
+		sc.logger.Warn("scheduled eval failed", "job", j.id, "user", j.actor.Name(),
+			"shader", j.eval.shader, "err", err)
+	case !res.OK:
+		sc.logger.Warn("scheduled eval threw", "job", j.id, "user", j.actor.Name(),
+			"shader", j.eval.shader, "err", res.Value)
 	}
 }
 
@@ -451,22 +492,8 @@ func (sc *scheduler) insert(j *scheduledJob) {
 	j.id = sc.nextID
 	if j.op != nil {
 		sc.ops = insertByDue(sc.ops, j)
-		return
-	}
-	sc.jobs = insertByDue(sc.jobs, j)
-	i := 0
-	for sc.jobs[i] != j {
-		i++
-	}
-	if !sc.started {
-		sc.started = true
-		go sc.run()
-	} else if i == 0 {
-		// New earliest job: the sleeper is waiting on a later due time.
-		select {
-		case sc.wake <- struct{}{}:
-		default:
-		}
+	} else {
+		sc.jobs = insertByDue(sc.jobs, j)
 	}
 }
 
@@ -480,72 +507,4 @@ func insertByDue(jobs []*scheduledJob, j *scheduledJob) []*scheduledJob {
 	copy(jobs[i+1:], jobs[i:])
 	jobs[i] = j
 	return jobs
-}
-
-// run sleeps to the head's due time and fires each due instant's group in
-// arrival order. Never stops: it idles on wake alone when the queue empties
-// (the server is process-lifetime anyway).
-func (sc *scheduler) run() {
-	var timer *time.Timer
-	var due <-chan time.Time
-	arm := func() {
-		if timer != nil {
-			timer.Stop()
-			timer = nil
-			due = nil
-		}
-		sc.mu.Lock()
-		if len(sc.jobs) > 0 {
-			timer = time.NewTimer(time.Until(sc.jobs[0].due))
-			due = timer.C
-		}
-		sc.mu.Unlock()
-	}
-	arm()
-	for {
-		select {
-		case <-sc.wake:
-		case <-due:
-			sc.fireGroup()
-		}
-		arm()
-	}
-}
-
-// fireGroup pops the earliest instant's evals and runs each in its shader's
-// sandbox, in arrival order. (Scene mutations are the frame hook's.) The
-// earliest isn't due yet if the one the timer was set for was emplaced:
-// then nothing, and run sets the timer again.
-func (sc *scheduler) fireGroup() {
-	sc.mu.Lock()
-	if len(sc.jobs) == 0 || sc.jobs[0].due.After(time.Now()) {
-		sc.mu.Unlock()
-		return
-	}
-	due := sc.jobs[0].due
-	n := 0
-	for n < len(sc.jobs) && sc.jobs[n].due.Equal(due) {
-		n++
-	}
-	group := sc.jobs[:n]
-	sc.jobs = append([]*scheduledJob(nil), sc.jobs[n:]...)
-	sc.forget(group)
-	sc.mu.Unlock()
-
-	for _, j := range group {
-		if j.eval != nil {
-			ctx, cancel := context.WithTimeout(context.Background(), evalTimeout)
-			res, err := sc.mgr.Eval(ctx, j.eval.shader, j.eval.code)
-			cancel()
-			j.eval.audit()
-			switch {
-			case err != nil:
-				sc.logger.Warn("scheduled eval failed", "job", j.id, "user", j.actor.Name(),
-					"shader", j.eval.shader, "err", err)
-			case !res.OK:
-				sc.logger.Warn("scheduled eval threw", "job", j.id, "user", j.actor.Name(),
-					"shader", j.eval.shader, "err", res.Value)
-			}
-		}
-	}
 }

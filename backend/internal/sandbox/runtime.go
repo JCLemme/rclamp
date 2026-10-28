@@ -98,6 +98,14 @@ type Runner struct {
 	fetchCh  chan fetchResult
 	evalCh   chan evalReq
 
+	// readSeq numbers the frames readLoop reads, in wire order (readLoop
+	// only). An EVAL and a RENDER arrive on separate channels, so the Run
+	// loop's select can't tell which came first; their numbers can.
+	// evalHeld are evals taken off evalCh that were read after a render
+	// that was run first: they run next, in order (Run loop only).
+	readSeq  uint64
+	evalHeld []evalReq
+
 	updateFn *v8.Function
 	failed   bool
 
@@ -406,22 +414,20 @@ func (r *Runner) Run() error {
 			r.applyScript(raw)
 			beat = true // render promptly after a (re)load
 		case in := <-r.stateCh:
+			// Evals read before this render run before it: one scheduled
+			// for a frame is written ahead of that frame's RENDER (§10.1).
+			if r.runEvalsBefore(in.seq) {
+				beat = true
+			}
 			r.latest, r.frameMS = in.st, in.frameMS
 			beat = true
 		case fr := <-r.fetchCh:
 			r.resolveFetch(fr)
 		case ev := <-r.evalCh:
-			// A coalesced SET_SCRIPT queueing behind the EVAL on the wire
-			// must apply first, or the statement runs against a context with
-			// no shader loaded (the -race-order select pick): evals always
-			// see the newest installed script.
-			select {
-			case raw := <-r.scriptCh:
-				r.applyScript(raw)
+			r.evalHeld = append(r.evalHeld, ev)
+			if r.runHeldEvals() {
 				beat = true
-			default:
 			}
-			r.runEval(ev)
 		default:
 		}
 		// Every pass, like the timers: bodies stream between beats.
@@ -437,6 +443,11 @@ func (r *Runner) Run() error {
 			r.tick(now)
 			latencyMS += int64(time.Since(t0) / time.Millisecond)
 			latCount++
+		}
+		// Evals read after the render just run, now it's done. (A script
+		// they bring in renders with the next RENDER, a frame away.)
+		if len(r.evalHeld) > 0 {
+			r.runHeldEvals()
 		}
 
 		r.drainMicrotasks(nil)
@@ -482,6 +493,7 @@ func (r *Runner) poke() {
 type stateIn struct {
 	st      *state.State
 	frameMS int64
+	seq     uint64 // where it was read (readSeq)
 }
 
 // readLoop reads wire frames from stdin; never touches V8.
@@ -492,6 +504,7 @@ func (r *Runner) readLoop() {
 			close(r.stdinDone)
 			return
 		}
+		r.readSeq++
 		switch fr.Type {
 		case codec.TypeSetLayout:
 			var cfg state.Config
@@ -516,7 +529,7 @@ func (r *Runner) readLoop() {
 			if layout == nil {
 				continue
 			}
-			in := stateIn{}
+			in := stateIn{seq: r.readSeq}
 			packed := fr.Payload
 			if fr.Type == codec.TypeRender {
 				var err error
@@ -544,7 +557,7 @@ func (r *Runner) readLoop() {
 				continue
 			}
 			select {
-			case r.evalCh <- evalReq{id: id, code: code}:
+			case r.evalCh <- evalReq{id: id, code: code, seq: r.readSeq}:
 			default:
 				_ = r.writeOut(codec.TypeEvalResp, codec.EvalRespPayload(id, codec.EvalBusy, "sandbox eval queue full"))
 			}
@@ -943,6 +956,65 @@ func (r *Runner) timerError(err error) {
 type evalReq struct {
 	id   uint32
 	code string
+	seq  uint64 // where it was read (readSeq)
+}
+
+// scriptFirst applies a SET_SCRIPT waiting behind an EVAL on the wire before
+// the EVAL runs, or the statement runs against a context with no shader
+// loaded (the -race-order select pick): evals always see the newest
+// installed script. Reports whether one was applied (a beat is due).
+func (r *Runner) scriptFirst() bool {
+	select {
+	case raw := <-r.scriptCh:
+		r.applyScript(raw)
+		return true
+	default:
+		return false
+	}
+}
+
+// runEvalsBefore runs, in order, every eval read before the render read at
+// seq, keeping any read after it for once it's run (evalHeld). An eval
+// scheduled for a frame is written just ahead of that frame's RENDER, so
+// this puts it in its frame whichever channel the select took first.
+// Reports whether a script was applied on the way.
+func (r *Runner) runEvalsBefore(seq uint64) (applied bool) {
+	for {
+		select {
+		case ev := <-r.evalCh:
+			r.evalHeld = append(r.evalHeld, ev)
+			continue
+		default:
+		}
+		break
+	}
+	kept := r.evalHeld[:0]
+	for _, ev := range r.evalHeld {
+		if ev.seq >= seq {
+			kept = append(kept, ev)
+			continue
+		}
+		if r.scriptFirst() {
+			applied = true
+		}
+		r.runEval(ev)
+	}
+	r.evalHeld = kept
+	return applied
+}
+
+// runHeldEvals runs every held eval, in the order they were read. Reports
+// whether a script was applied on the way.
+func (r *Runner) runHeldEvals() (applied bool) {
+	held := r.evalHeld
+	r.evalHeld = nil
+	for _, ev := range held {
+		if r.scriptFirst() {
+			applied = true
+		}
+		r.runEval(ev)
+	}
+	return applied
 }
 
 // runEval runs one EVAL statement in the shader's live context — the same
