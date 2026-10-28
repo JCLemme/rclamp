@@ -114,8 +114,10 @@ func outBoxRead(m *Manager, id int64) (has bool, seq uint64) {
 	if out == nil {
 		return false, 0
 	}
+	// Only the shader's own output counts: until it renders, its mailbox
+	// holds the input it went in with.
 	st, s := out.Get()
-	return st != nil, s
+	return st != nil && n.rendered.Load(), s
 }
 
 // uptimeOf returns the node's STATUS uptime (atomic; set by every heartbeat).

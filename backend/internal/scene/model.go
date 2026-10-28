@@ -33,13 +33,21 @@ type Mailbox struct {
 	mu  sync.Mutex
 	st  *state.State
 	seq uint64
+	// frame is the frame st was made for (ms; manager.go's chain), 0 if
+	// unknown.
+	frame int64
 }
 
-// Set publishes a state (pointer becomes immutable once stored).
-func (m *Mailbox) Set(st *state.State) {
+// Set publishes a state for no particular frame (pointer becomes immutable
+// once stored).
+func (m *Mailbox) Set(st *state.State) { m.SetFor(st, 0) }
+
+// SetFor publishes a state made for a frame.
+func (m *Mailbox) SetFor(st *state.State, frame int64) {
 	m.mu.Lock()
 	m.st = st
 	m.seq++
+	m.frame = frame
 	m.mu.Unlock()
 }
 
@@ -48,6 +56,13 @@ func (m *Mailbox) Get() (*state.State, uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.st, m.seq
+}
+
+// GetFor is Get with the frame the state was made for.
+func (m *Mailbox) GetFor() (*state.State, uint64, int64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.st, m.seq, m.frame
 }
 
 // node is one scene position: the roomtone (position 0, id 0) or user shader.
@@ -105,6 +120,25 @@ type node struct {
 
 	in, out atomic.Pointer[Mailbox]
 	w       *worker // nil for the roomtone node
+
+	// The chain (manager.go): the frame this shader is rendering for, 0 when
+	// it isn't rendering; the input it was given, which its output is laid
+	// over; when the render started (unix ns); and how long its renders take,
+	// smoothed (ns).
+	renderFrame atomic.Int64
+	renderIn    atomic.Pointer[state.State]
+	renderAt    atomic.Int64
+	renderCost  atomic.Int64
+	// wanted is the newest frame the chain asked this shader for while it
+	// was busy: once it's done, it renders again at once (chain.go).
+	wanted atomic.Int64
+	// rendered is whether its own output has reached its mailbox: until then
+	// the mailbox holds the input it went in with (insertLocked).
+	rendered atomic.Bool
+	// async is whether the shader renders at each frame's start from what the
+	// shader below made last, rather than waiting for its new output, because
+	// waiting wouldn't fit in a frame. Manager lock.
+	async bool
 }
 
 func newNode(id int64, typ, by string) *node {

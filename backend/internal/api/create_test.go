@@ -71,7 +71,9 @@ func TestScheduledCreateSetsUpOnArrival(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if time.Now().Before(due) {
-		t.Fatal("shader went in before its due time")
+	// It goes in at the start of the chain that makes its frame: up to a
+	// frame before it's due, never more.
+	if time.Now().Before(due.Add(-10 * time.Millisecond)) {
+		t.Fatal("shader went in more than a frame before its due time")
 	}
 }

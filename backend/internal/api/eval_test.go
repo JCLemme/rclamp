@@ -61,6 +61,9 @@ func evalTestServer(t *testing.T) (*httptest.Server, *bytes.Buffer) {
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	mgr := scene.New(&cfg, []byte(cfgRaw), apiSandboxBin, func() string { return "" }, logger)
+	// A starved CI runner can take seconds to start a sandbox; a create that
+	// waits on one shouldn't give up first.
+	mgr.PrepareWait = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)

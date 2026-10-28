@@ -9,12 +9,13 @@ import (
 
 // A shader started before it goes in. PrepareShader starts the shader's
 // sandbox and waits for its script to load while the shader is still outside
-// the scene: it has no input and the pump doesn't beat it, so once its setup
-// has run the sandbox waits. Tx.AddPrepared then puts it in, which is only
-// bookkeeping, and the shader renders on its first beat in the scene instead
-// of after a cold start (hundreds of ms on the Pi, with the room's output
-// held meanwhile). Its setup runs when it's prepared, however long before it
-// goes in: a scheduled create prepares on arrival.
+// the scene: it has no input and the chain doesn't reach it, so once its
+// setup has run (and a few warm-up renders, warmUp) the sandbox waits.
+// Tx.AddPrepared then puts it in, which is only bookkeeping, and the shader
+// renders in the first chain after, instead of after a cold start (hundreds
+// of ms on the Pi, with the room's output held meanwhile). Its setup runs
+// when it's prepared, however long before it goes in: a scheduled create
+// prepares on arrival.
 
 // loadResult is how a worker's first script load went.
 type loadResult struct {
@@ -65,12 +66,54 @@ func (m *Manager) PrepareShader(typ, script, user string) (*PreparedShader, erro
 		case res.outcome == codec.LoadedCompile:
 			p.Discard()
 			return nil, &CompileError{Msg: res.msg}
+		case res.outcome == codec.LoadedOK:
+			m.warmUp(n)
 		}
 	case <-wait.C:
 		m.Logger.Warn("prepared shader still loading; adding it anyway", "shader", n.id, "waited", m.PrepareWait)
 	case <-n.w.done:
 	}
 	return p, nil
+}
+
+// warmRenderWait is how long a warm-up render may take before warming up
+// stops.
+const warmRenderWait = 250 * time.Millisecond
+
+// warmUp renders a prepared shader WarmRenders times, from the top of the
+// scene, output dropped: V8 compiles its update() properly, and the chain
+// knows what its renders cost before it goes in (chain.go), as it would had
+// the shader been in for long. Its cost starts as the last, warmest render's.
+func (m *Manager) warmUp(n *node) {
+	if m.WarmRenders <= 0 {
+		return
+	}
+	var last time.Duration
+	for range m.WarmRenders {
+		m.mu.Lock()
+		in, seq, _ := m.boxes[len(m.boxes)-1].GetFor()
+		m.mu.Unlock()
+		if in == nil {
+			return
+		}
+		start := time.Now()
+		if !m.startRender(n, in, seq, start.UnixMilli()) {
+			return
+		}
+		select {
+		case <-n.w.rendered:
+			if n.getState() == StateError {
+				return // update() threw: no more renders are coming
+			}
+			last = time.Since(start)
+		case <-time.After(warmRenderWait):
+			n.renderFrame.Store(0)
+			return
+		case <-n.w.done:
+			return
+		}
+	}
+	n.renderCost.Store(int64(last))
 }
 
 // ID is the shader's id, in the scene once it's added.

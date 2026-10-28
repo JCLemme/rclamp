@@ -139,9 +139,6 @@ func TestJitterPipeline(t *testing.T) {
 		}
 		ids = append(ids, id)
 	}
-	sink := measure.NewSinkProbe("jitter-sink", pumpInterval)
-	m.RegisterSink(sink)
-
 	// Let the pump + every sandbox reach steady state before measuring.
 	settled := func() bool {
 		for _, id := range ids {
@@ -153,6 +150,10 @@ func TestJitterPipeline(t *testing.T) {
 	}
 	poll(t, 10*time.Second, "chain never reached steady state", settled)
 	time.Sleep(200 * time.Millisecond) // drain startup skew before timing
+	// The sink joins once the chain is steady: from before, it would time
+	// the sandboxes' cold start.
+	sink := measure.NewSinkProbe("jitter-sink", pumpInterval)
+	m.RegisterSink(sink)
 
 	// Sample the roomtone mailbox and the tail mailbox, measure, resample.
 	_, startRoom := m.boxes[0].Get()

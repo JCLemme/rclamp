@@ -59,7 +59,7 @@ func (s *Server) createShader(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The shader's sandbox starts and loads the script before the shader goes
-	// in (scene.PrepareShader), so it renders on its first beat in the scene.
+	// in (scene.PrepareShader), so it renders in the first frame it's in.
 	// Its compile is the create's write-time check (§10.1), in place of --check.
 	p, err := s.mgr.PrepareShader(body.Type, body.Script, id.Name())
 	if err != nil {
@@ -367,6 +367,8 @@ func (s *Server) health() map[string]any {
 		"nodes":   s.mgr.HealthReport(),
 		"radios":  radios,
 		"dry_run": s.dryRun,
+		// Frames the top of the scene didn't make in time (scene/chain.go).
+		"frames": s.mgr.FrameStats(),
 	}
 }
 

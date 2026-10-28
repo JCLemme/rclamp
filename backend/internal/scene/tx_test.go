@@ -68,10 +68,9 @@ func TestTransactExcludesPumpTick(t *testing.T) {
 	}()
 	<-inBatch
 
-	var lastSeq uint64
 	ticked := make(chan struct{})
 	go func() {
-		m.roomTick(time.Now(), &lastSeq)
+		m.frame(time.Now().UnixMilli()/10*10, &sent{})
 		close(ticked)
 	}()
 	select {

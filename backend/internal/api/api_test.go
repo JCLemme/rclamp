@@ -45,6 +45,15 @@ while read x; do :; done
 	return p
 }
 
+// shimScene is a scene manager on shimSandbox, which never renders: so no
+// warm-up renders for a create to wait out.
+func shimScene(t *testing.T, cfg *state.Config, cfgRaw string, logger *slog.Logger) *scene.Manager {
+	t.Helper()
+	mgr := scene.New(cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr.WarmRenders = 0
+	return mgr
+}
+
 // newTestStore builds a temp-registry token store (full-access-capable).
 func newTestStore(t *testing.T) *auth.TokenStore {
 	t.Helper()
@@ -72,7 +81,7 @@ func testServer(t *testing.T) (*httptest.Server, *scene.Manager) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -312,7 +321,7 @@ func TestCORSAllowlist(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -387,7 +396,7 @@ func TestCheckBestEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -515,7 +524,7 @@ func TestAuditLineHasTs(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -545,7 +554,7 @@ func TestHealthPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -579,7 +588,7 @@ func TestHealthDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -607,7 +616,7 @@ func TestTokenAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)

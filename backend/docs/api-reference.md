@@ -139,6 +139,7 @@ Example:
 | `error` | string | omitted when clean |
 | `uptime_s` | uint64 | seconds since last STATUS; omitted on roomtone |
 | `respawns` | int64 | `-1` on roomtone |
+| `async` | bool | the shader renders from the frame below's previous output, as its renders wouldn't fit in a frame's chain (arclamp-full §8.2); omitted when false |
 
 ### 3.4 RadioHealth — per base-station stats
 
@@ -249,10 +250,11 @@ and any unrecognized string append at the end; integers are clamped to `[1, len(
 (0 behaves as 1).
 
 The shader's sandbox starts, compiles the script and runs its setup before the shader goes
-into the scene, so it renders on its first beat there. The response waits for that: a
+into the scene, so it renders in the first frame it's in. The response waits for that: a
 sandbox start, at most 5 s, after which the shader goes in still starting. A script whose
 setup throws still goes in, errored. With `X-Arclamp-Schedule` the start and setup happen on
-arrival, before the `202`, and the shader goes in at the due time.
+arrival, before the `202`, and the shader is in the first frame at or after the due time:
+the `202`'s `frame_at`.
 
 | Status | Body |
 |---|---|
@@ -268,9 +270,11 @@ Runtime status plus radio telemetry; the introspection endpoint.
 
 | Status | Body |
 |---|---|
-| `200` | `{ "nodes": [HealthNode], "radios": [RadioHealth], "dry_run": bool }` |
+| `200` | `{ "nodes": [HealthNode], "radios": [RadioHealth], "dry_run": bool, "frames": { "held": uint64, "last_held": RFC 3339 } }` |
 
-`dry_run: true` (simulation mode) → `radios` is always `[]`.
+`dry_run: true` (simulation mode) → `radios` is always `[]`. `frames.held` counts the frames,
+since boot, that the top of the scene didn't make in time and so weren't sent (the lights
+kept the frame before); `last_held` is the last of them, omitted if there's been none.
 
 #### GET `/v1/scene/health/events`
 

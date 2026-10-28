@@ -87,7 +87,7 @@ func auditServer(t *testing.T) (*httptest.Server, *scene.Manager, *lockedBuf, *S
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	mgr := scene.New(&cfg, []byte(cfgRaw), shimSandbox(t), func() string { return "" }, logger)
+	mgr := shimScene(t, &cfg, cfgRaw, logger)
 	ctx, cancel := context.WithCancel(context.Background())
 	go mgr.Run(ctx)
 	t.Cleanup(cancel)
@@ -432,8 +432,13 @@ func schedulerTestManager(t *testing.T) *scene.Manager {
 	if err := json.Unmarshal([]byte(cfgRaw), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	return scene.New(&cfg, []byte(cfgRaw), "sandbox", func() string { return "" },
+	mgr := scene.New(&cfg, []byte(cfgRaw), "sandbox", func() string { return "" },
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	// Scheduled mutations are applied by the pump, at frame starts.
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.Run(ctx)
+	t.Cleanup(cancel)
+	return mgr
 }
 
 // TestSchedulerFiresGroupsInDueOrder: the earliest due group fires first,

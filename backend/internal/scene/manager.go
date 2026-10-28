@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"arclamp/internal/measure"
@@ -58,6 +59,10 @@ type Manager struct {
 	// script before handing the shader back anyway, still starting (prepare.go).
 	// Default 5s; tests shrink it.
 	PrepareWait time.Duration
+	// WarmRenders is how many warm-up renders a prepared shader makes before
+	// it goes in (prepare.go). Default 3; tests whose stand-in sandbox never
+	// renders set 0.
+	WarmRenders int
 
 	nextID int64
 
@@ -69,6 +74,17 @@ type Manager struct {
 	// prepared holds the shaders PrepareShader started that are not in the
 	// scene yet: shutdown and RestartAll reach their workers through it.
 	prepared map[*node]struct{}
+	// curFrame is the frame the chain is making (ms; chain.go), and
+	// frameHook what the pump runs at each frame's start (SetFrameHook).
+	curFrame  int64
+	frameHook func(tx *Tx, frame time.Time) func()
+	// held counts frames the top didn't make in time, lastHeld the last
+	// (ms); heldLogAt and heldLogged pace the log line about them (Manager
+	// lock).
+	held       atomic.Uint64
+	lastHeld   atomic.Int64
+	heldLogAt  time.Time
+	heldLogged uint64
 
 	ctx        context.Context
 	cancel     context.CancelFunc
@@ -104,6 +120,7 @@ func New(cfg *state.Config, configRaw []byte, sandboxBin string, prel func() str
 
 		// The time a create's write-time compile check was given (api).
 		PrepareWait: 5 * time.Second,
+		WarmRenders: 3,
 		prepared:    map[*node]struct{}{},
 
 		// Respn defaults (clean-todo #35): 100ms base, 5s cap, 8 failed
@@ -295,65 +312,6 @@ func (m *Manager) shutdown() {
 	m.mu.Unlock()
 }
 
-// pump is the governing tick: roomtone -> mailbox 0 (fresh), bridge muted/error
-// nodes, and fan the final state to every sink (latest-value).
-func (m *Manager) pump() {
-	ticker := time.NewTicker(pumpInterval)
-	defer ticker.Stop()
-	lastSeq := uint64(0)
-	for {
-		select {
-		case <-m.ctx.Done():
-			return
-		case now := <-ticker.C:
-			m.roomTick(now, &lastSeq)
-		}
-	}
-}
-
-func (m *Manager) roomTick(now time.Time, lastSeq *uint64) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.boxes[0].Set(m.rt.State(now.UnixMilli()))
-	n := len(m.nodes)
-	for i := 1; i < n; i++ {
-		nd := m.nodes[i]
-		if nd.muted.Load() || nd.getState() == StateError || nd.getState() == StateRestarting {
-			if in := nd.in.Load(); in != nil {
-				if st, _ := in.Get(); st != nil {
-					nd.out.Load().Set(st)
-				}
-			}
-		}
-	}
-	if n > 0 {
-		if final, seq := m.boxes[n-1].Get(); final != nil {
-			if seq != *lastSeq {
-				*lastSeq = seq
-				for _, ch := range m.sinkChans {
-					select {
-					case ch <- final:
-					default:
-						<-ch
-						ch <- final
-					}
-				}
-			}
-		} else {
-			*lastSeq = 0
-		}
-	}
-	// Master-beat model: the pump is the single clock. Wake every worker so
-	// each shader renders once against its latest latched input this beat.
-	// sendCmd never blocks (lossless queue + non-blocking wake), so holding
-	// m.mu here cannot deadlock the workers.
-	for _, nd := range m.nodes {
-		if !nd.isRoom && nd.w != nil {
-			nd.w.sendCmd(cmdBeat)
-		}
-	}
-}
-
 // rebuildMailboxes rewires in/out pointers after a topology change.
 func (m *Manager) rebuildMailboxes() {
 	m.mu.Lock()
@@ -389,31 +347,59 @@ func (m *Manager) handleStateResp(n *node, payload []byte) {
 		m.Logger.Warn("unpack state", "shader", n.id, "err", err)
 		return
 	}
-	// Thread the shader's delta over its live input, so channels it did not
-	// touch persist (a poorly written shader cannot black out lights it does
-	// not know about, and room-bound shaders leave other rooms alone). Base
-	// defaults to nil on a cold-start miss, and Merge falls back to 0s.
+	now := time.Now()
+	// A render the chain asked for (chain.go) comes back stamped with its
+	// frame. Anything else (the render a load makes at once) is laid over
+	// the live input, and carries no chain on.
+	frame := n.renderFrame.Load()
+	asked := frame != 0 && st.InitialTime == frame && n.renderFrame.CompareAndSwap(frame, 0)
+	// Thread the shader's delta over its input, so channels it did not touch
+	// persist (a poorly written shader cannot black out lights it does not
+	// know about, and room-bound shaders leave other rooms alone): the input
+	// it was given, if the chain asked, else the live one. Base defaults to
+	// nil on a cold-start miss, and Merge falls back to 0s.
 	var prev *state.State
-	if in := n.in.Load(); in != nil {
-		if p, _ := in.Get(); p != nil {
-			prev = p
+	if asked {
+		prev = n.renderIn.Load()
+		n.noteCost(now)
+		select {
+		case n.w.rendered <- struct{}{}:
+		default:
 		}
+	} else if in := n.in.Load(); in != nil {
+		prev, _, frame = in.GetFor()
 	}
 	state.Merge(st, prev, m.layout)
 	// What the shader is trying to change, before its mask or mute
 	// (ShaderDescriptor.Changing); then masked lights get their input back.
 	in := byLight(prev)
-	now := time.Now()
 	n.noteChanges(st, in, now)
 	if muted {
 		return
 	}
 	n.applyMask(st, in)
-	n.out.Load().Set(st)
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := m.indexOf(n.id)
+	if i < 0 || m.nodes[i] != n {
+		return // gone, or prepared and not in yet (a warm-up render)
+	}
+	n.out.Load().SetFor(st, frame)
+	n.rendered.Store(true)
 	if p := m.probe; p != nil {
 		p.Out(n.id, now, st.InitialTime)
 	}
 	n.setState(StateRunning)
+	// On up the chain, for the frame it's making now: a late render's output
+	// goes into the next frame. An async shader above starts at frame starts.
+	if asked && i+1 < len(m.nodes) && !m.nodes[i+1].async {
+		m.runLocked(i+1, m.curFrame)
+	}
+	// Asked again while it was busy: again, now, from its latest input.
+	if w := n.wanted.Swap(0); w > frame {
+		m.runLocked(i, m.curFrame)
+	}
 }
 
 func (m *Manager) handleError(n *node, msg string) {
@@ -423,8 +409,16 @@ func (m *Manager) handleError(n *node, msg string) {
 	n.logs.add("error", msg, time.Now())
 	n.setErr(msg)
 	n.setState(StateError)
-	// Bridged from here on (roomTick): it's changing nothing.
+	// Passed through from here on (chain.go): it's changing nothing, and a
+	// render that errored isn't coming back (a warm-up waiting on it stops).
 	n.touched.Store(nil)
+	n.renderFrame.Store(0)
+	if n.w != nil {
+		select {
+		case n.w.rendered <- struct{}{}:
+		default:
+		}
+	}
 	if n.lkg != "" && n.script != n.lkg {
 		m.Logger.Warn("rollback shader", "shader", n.id)
 		n.setScript(n.lkg)
@@ -442,8 +436,9 @@ func (m *Manager) onSandboxExit(n *node) {
 	// The process is gone; its sockets died with it. Clear the cached report
 	// so the descriptor doesn't advertise ports nothing is listening on.
 	n.ports.Store(nil)
-	// Bridged until it's back, changing nothing.
+	// Passed through until it's back, changing nothing.
 	n.touched.Store(nil)
+	n.renderFrame.Store(0)
 	if n.w != nil {
 		n.w.sendCmd(cmdRestart)
 	}
@@ -498,8 +493,10 @@ func (m *Manager) addShaderLocked(typ, script string, position int, user string)
 	return sid, nil
 }
 
-// insertLocked puts a node in the scene at position, clamped to [1, len],
-// with a fresh output mailbox. Callers hold the scene lock.
+// insertLocked puts a node in the scene at position, clamped to [1, len].
+// Its output mailbox starts out holding its input, so the shader above has
+// something to render from before its first output. Callers hold the scene
+// lock.
 func (m *Manager) insertLocked(n *node, position int) {
 	if position < 1 {
 		position = 1
@@ -507,9 +504,13 @@ func (m *Manager) insertLocked(n *node, position int) {
 	if position > len(m.nodes) {
 		position = len(m.nodes)
 	}
+	out := &Mailbox{}
+	if st, _, f := m.boxes[position-1].GetFor(); st != nil {
+		out.SetFor(st, f)
+	}
 	newBoxes := make([]*Mailbox, len(m.nodes)+1)
 	copy(newBoxes, m.boxes[:position])
-	newBoxes[position] = &Mailbox{}
+	newBoxes[position] = out
 	copy(newBoxes[position+1:], m.boxes[position:])
 	m.boxes = newBoxes
 

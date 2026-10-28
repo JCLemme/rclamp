@@ -60,18 +60,17 @@ func TestRoomTickBridgesRestarting(t *testing.T) {
 	m.nodes[1].setState(StateRestarting)
 	m.mu.Unlock()
 
-	now := time.Now()
-	var lastSeq uint64
-	m.roomTick(now, &lastSeq)
+	f := time.Now().UnixMilli() / 10 * 10
+	m.frame(f, &sent{})
 
 	// With the fix, the restarting node's output mailbox is bridged to the
-	// roomtone state written into mailbox 0.
+	// roomtone state written into mailbox 0, for the frame the chain makes.
 	st, _ := m.boxes[1].Get()
 	if st == nil {
 		t.Fatal("restarting node output is nil: not bridged")
 	}
-	if st.InitialTime != now.UnixMilli() {
-		t.Fatalf("bridged state initial_time = %d, want %d", st.InitialTime, now.UnixMilli())
+	if st.InitialTime != f+10 {
+		t.Fatalf("bridged state initial_time = %d, want %d", st.InitialTime, f+10)
 	}
 }
 
@@ -234,9 +233,7 @@ func TestMutedNodeOutputIsDiscarded(t *testing.T) {
 
 	// The pump bridges roomtone upstream through the muted node's mailbox.
 	m.nodes[1].muted.Store(true)
-	now := time.Now()
-	var lastSeq uint64
-	m.roomTick(now, &lastSeq)
+	m.frame(time.Now().UnixMilli()/10*10, &sent{})
 	bridged, _ := m.boxes[1].Get()
 	if bridged == nil {
 		t.Fatal("muted node output is nil: not bridged")

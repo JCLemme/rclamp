@@ -167,6 +167,9 @@ type Health struct {
 	Error    string `json:"error,omitempty"`
 	UptimeS  uint64 `json:"uptime_s,omitempty"`
 	Respawns int64  `json:"respawns,omitempty"`
+	// Async: the shader renders from the frame below's previous output, as
+	// its renders wouldn't fit in a frame's chain (chain.go).
+	Async bool `json:"async,omitempty"`
 }
 
 // HealthReport returns current runtime status for every node.
@@ -175,7 +178,7 @@ func (m *Manager) HealthReport() []Health {
 	defer m.mu.Unlock()
 	out := make([]Health, 0, len(m.nodes))
 	for _, n := range m.nodes {
-		h := Health{ID: n.id, State: n.getState(), Muted: n.muted.Load(), Error: n.getErr(), UptimeS: n.uptime.Load(), Respawns: n.respawns()}
+		h := Health{ID: n.id, State: n.getState(), Muted: n.muted.Load(), Error: n.getErr(), UptimeS: n.uptime.Load(), Respawns: n.respawns(), Async: n.async}
 		out = append(out, h)
 	}
 	return out

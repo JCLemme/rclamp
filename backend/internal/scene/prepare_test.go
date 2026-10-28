@@ -139,7 +139,11 @@ func managerWithBin(t *testing.T, bin string) *Manager {
 		t.Fatal(err)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return New(&cfg, []byte(sceneTestConfig), bin, func() string { return "" }, logger)
+	m := New(&cfg, []byte(sceneTestConfig), bin, func() string { return "" }, logger)
+	// A starved CI runner can take seconds to start a sandbox; a test that
+	// waits on one shouldn't give up first. The test of PrepareWait sets its own.
+	m.PrepareWait = 30 * time.Second
+	return m
 }
 
 // preparedPID is the pid of a prepared shader's sandbox, or -1.
@@ -227,6 +231,26 @@ func TestPreparedShaderSetupErrorGoesInErrored(t *testing.T) {
 	p, err := m.PrepareShader(TypeJS, `throw new Error("setup failed"); function update(p, c, i) { return { lights: [] }; }`, "test")
 	if err != nil {
 		t.Fatal(err)
+	}
+	var id int64
+	m.Transact(func(tx *Tx) { id, _ = tx.AddPrepared(p, tx.Len()) })
+	if s := nodeState(m, id); s != StateError {
+		t.Fatalf("state after going in = %q, want %q", s, StateError)
+	}
+}
+
+// TestPreparedShaderUpdateThrowsInWarmUp: an update() that throws ends the
+// warm-up at once, not after its renders time out, and the shader goes in
+// errored, as its first render in the scene would leave it.
+func TestPreparedShaderUpdateThrowsInWarmUp(t *testing.T) {
+	m, _ := startManager(t, sandboxBin)
+	start := time.Now()
+	p, err := m.PrepareShader(TypeJS, `function update(p, c, i) { throw new Error("no"); }`, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took >= warmRenderWait {
+		timing(t, "PrepareShader took %v: the warm-up waited on a render that threw", took)
 	}
 	var id int64
 	m.Transact(func(tx *Tx) { id, _ = tx.AddPrepared(p, tx.Len()) })

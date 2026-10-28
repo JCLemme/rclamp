@@ -658,6 +658,7 @@ multi-byte integer fields (explicit in the codec).
 | 0x0A | `EVAL` | →sandbox | u32 req id (LE) + JS source: run in the shader's live context (POST `/v1/shader/{id}/eval`, §10.1); queue-full is answered `EVAL_RESP` busy at once |
 | 0x0B | `EVAL_RESP` | sandbox→ | u32 req id (LE) + u8 flags (bit0 ok · bit1 truncated · bit2 busy) + result/error string (≤64 KiB) |
 | 0x0C | `LOADED` | sandbox→ | u8 outcome (0 loaded · 1 didn't compile · 2 setup threw or left no `update`) + error string; one per `SET_SCRIPT`, after any `ERROR` for it (§10.1, write-time validation) |
+| 0x0D | `RENDER` | →sandbox | u64 frame time (ms, LE) + packed light state: render it for that frame (§8.2). `update()` gets the frame's time as `current_time` and the input's own stamp as `initial_time`; the `STATE` reply is stamped with the frame. A plain `STATE` still renders for now |
 
 **STATUS payload** — one heartbeat every ~1 s (§5.2): `uptime_s` (u32 LE, seconds since the
 sandbox process started — wide enough that it cannot overflow in practice, ≈136 years),
@@ -784,24 +785,42 @@ These edits are managed simultaneously by an in-process `sceneManager` guarded b
 `sync.Mutex`/`RWMutex`, with all mutation also emitted through the sinks so the Websocket
 sink can stream scene changes.
 
-### 8.2 State caches / latest-value semantics
+### 8.2 State caches / latest-value semantics: the chain
 
-Between two adjacent nodes is a tiny mailbox: a shared-slot-ish `latest.val` + `latest.ts`,
-guarded by the orchestrator. Rules for the writer:
+Between two adjacent nodes is a tiny mailbox: the latest state the lower node made, and
+the frame it was made for, guarded by the orchestrator. Frames are on a fixed grid, one
+every 10 ms of the wall clock, and **each frame is made during the one before it**, in one
+pass up the scene (`scene/chain.go`):
 
-- roomtone writes a fresh state per tick.
-- when a node's output arrives, the orchestrator stores it in *that* node's out-mailbox;
-- the *next* node's consumer loop reads its input-mailbox each tick.
+- At a frame's start the pump sends the top mailbox to the sinks: the frame made during
+  the last one. It then applies the scheduled changes due by the next frame (§10.1), sets
+  the roomtone for the next frame's time, and starts the bottom shader rendering for it
+  (`RENDER`, §7.2: `update()` is called with that frame's time as `current_time`, and the
+  output is stamped with it).
+- When a shader's output arrives, the orchestrator lays it over the input the shader was
+  given, stores it in the shader's out-mailbox, and starts the shader above it. So a change
+  anywhere in the scene reaches the top within that one frame, however deep the scene is,
+  and every frame sent is stamped with the time it's for, on the grid.
+- A shader that's already rendering isn't started again; it keeps the request and renders
+  again as soon as it's done. At a frame's start, the shader above one still rendering an
+  older frame starts anyway, from what that shader made last: a slow render holds up the
+  shaders above it by one frame at most.
+- A shader whose renders, with those below it in its chain, wouldn't fit in a frame (7 ms
+  of smoothed render time; 5.6 ms to rejoin) is **async**, as PipeWire's async nodes are:
+  it starts at every frame's start from what the shader below made last, so it can never
+  hold up the chain, at a frame of latency for what's below it. `GET /v1/scene/health`
+  shows which shaders are async.
+- If a node is muted (bypass), the chain passes its input straight into its out-mailbox (a
+  muted shader still renders; its output is dropped). If a node is errored or restarting,
+  same, until it's back.
 
-If a node is muted (bypass), the writer pushes straight into the *next* mailbox. If a node
-is crashed/restarting, same: the mailbox temporarily passes through (bridge) until the node
-re-comes alive.
+A frame the top didn't make in time isn't sent again: the sinks keep the last one, and the
+frame counts as held (`GET /v1/scene/health`, `frames`; the log says so every 5 s while it
+happens). On a starved machine frames are held, as with any frame clock; on an idle one,
+next to none.
 
-Because each node only ever *reads* upstream's latest and only ever *writes* to
-downstream's mailbox, there is no back-pressure global deadlock: fast writers may
-accumulate at most one extra `latest` in a mailbox and the slow reader drops it on the next
-"latest is stale" check. The 10 ms tick rate and Ethernet-ish latency (in-memory, same host)
-make this effectively lossless in the sane case.
+A shader that goes in starts out with its input in its out-mailbox, so the shader above
+has something to render from until its first output.
 
 ### 8.3 Sandbox lifecycle & pipelined (re)start
 
@@ -955,18 +974,21 @@ failure; bodies `{"error": "…"}` and a machine `code` if needed.
 an `X-Arclamp-Schedule` header — an RFC 3339 timestamp or integer milliseconds since the
 Unix epoch (UTC). With a future time the request is
 validated on arrival (bad bodies, unknown ids, and compile failures still fast-fail
-with their normal `4xx`), queued, and answered `202 {"id", "scheduled_at"}`; a time at or in
-the past schedules nothing — the request applies inline with its usual response. A create
-starts its shader's sandbox and runs the script's setup on arrival, before the `202`; at the
-due time the shader only goes in, and renders on its first beat (write-time validation,
-below). Times
-normalize to UTC and truncate to milliseconds; **every request due at the same instant applies
-inside one scene transaction, so the batch lands atomically between two pump ticks** — no frame
-ever shows part of a batch, which is what makes co-scheduled choreography safe. Arrival order
-is application order within an instant. A scheduled eval is the one exception to the
-transaction: evals run in the shader's own sandbox process, so a scheduled eval queues to its
-shader's sandbox when due and holds ordering only within that one shader (co-scheduled evals to
-the same shader run in the same gap between its ticks). Failure modes: identity is captured at
+with their normal `4xx`), queued, and answered `202 {"id", "scheduled_at", "frame_at"}`; a
+time at or in the past schedules nothing — the request applies inline with its usual
+response. Times normalize to UTC and truncate to milliseconds. **A scheduled change is in
+its frame: the first frame at or after its due time** (`frame_at`; the frame after that if
+the request arrived too late to make it). The pump applies every change due by a frame at
+the start of the chain that makes that frame (§8.2), which is up to 10 ms *before* the due
+time, in arrival order and in one transaction: the frame shows the whole batch, no frame
+shows part of it, and a change due at T+5 ms is in the frame sent at T+10 exactly as if it
+had been made long before. A create starts its shader's sandbox, runs the script's setup
+and a few warm-up renders on arrival, before the `202`; at its frame the shader only goes
+in, and renders in that frame's chain like any other (write-time validation, below). An
+unscheduled change lands in the first chain that starts after it. A scheduled eval is the
+one exception to the transaction: evals run in the shader's own sandbox process, so a
+scheduled eval runs in its shader's sandbox at its due time, after the frame's changes, one
+eval after another in arrival order. Failure modes: identity is captured at
 schedule time and the job fires even if the token is revoked later; a job that fails at fire
 time (e.g. its shader was deleted meanwhile) has no HTTP response to answer with, so it lands
 in the audit log (success) and server log (failure); the queue is in-memory (a restart drops
@@ -981,9 +1003,10 @@ orchestrator starts it outside the scene, sends `SET_SCRIPT` with no `initial_st
 waits for its `LOADED` (§7.2) before the shader goes in. A compile failure is the same
 `400 js_compile`, and that sandbox is stopped; a script whose setup throws goes in errored,
 as it always has; with no sandbox, or no `LOADED` within 5 s, it goes in anyway, still
-starting. Outside the scene the sandbox has no input and gets no beats, so once its setup
-has run it waits; in the scene it renders on its first beat, instead of the room's output
-holding through a cold start (hundreds of ms on the Pi). This deliberately keeps **V8 out of the orchestrator
+starting. Outside the scene the sandbox has no input and the chain doesn't reach it, so
+once its setup and a few warm-up renders (which measure what its renders cost, §8.2) have
+run, it waits; in the scene it renders in its first frame's chain, instead of the room's
+output holding through a cold start (hundreds of ms on the Pi). This deliberately keeps **V8 out of the orchestrator
 process**: linking a ~100 MB CGO/V8 runtime into the long-lived control process adds a
 second, larger crash surface and slows every build for one convenience. Spawn+compile ≈
 30–150 ms per write, fine on an interactive edit path; if it's down the write still

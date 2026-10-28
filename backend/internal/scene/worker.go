@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"arclamp/internal/codec"
+	"arclamp/internal/state"
 )
 
 type workerCmd int
@@ -21,8 +22,17 @@ const (
 	cmdSetScript workerCmd = iota // re-send the current script
 	cmdRestart                    // respawn the sandbox process
 	cmdStop                       // stop the worker (node removed / shutdown)
-	cmdBeat                       // master pump beat: push latest state now
+	cmdTick                       // a frame passed: check the heartbeat, fire a due respawn
+	cmdRender                     // render renderReq (the chain, manager.go)
 )
+
+// renderReq is a render the chain asked for: an input (and its mailbox
+// sequence, for the jitter probe), and the frame (ms) to render it for.
+type renderReq struct {
+	in    *state.State
+	seq   uint64
+	frame int64
+}
 
 // sandboxWriteTimeout bounds a single write to the sandbox's stdin pipe. If
 // the sandbox wedges and stops draining stdin, a blocking write would hold
@@ -50,6 +60,9 @@ type worker struct {
 	// drop-on-full, which could swallow a cmdRestart and strand a dead node.
 	qmu     sync.Mutex
 	pending []workerCmd
+	// render is the render cmdRender writes; the chain asks for one at a
+	// time (node.renderFrame), so there's never a second waiting. Under qmu.
+	render *renderReq
 
 	// evalQ holds evals (eval.go) waiting for the run loop; dispatchEvals
 	// drains it, same ownership as pending, and evalPending tracks the ones
@@ -93,18 +106,31 @@ type worker struct {
 	// process to load it), for PrepareShader, which waits on it. Cap 1 and
 	// written without blocking, so later loads (reloads, respawns) are dropped.
 	loaded chan loadResult
+	// rendered is signalled, without blocking, each time a render the chain
+	// asked for comes back: PrepareShader's warm-up renders wait on it.
+	rendered chan struct{}
 }
 
 func newWorker(mgr *Manager, n *node) *worker {
 	return &worker{
-		mgr:    mgr,
-		n:      n,
-		bin:    mgr.sandboxBin,
-		frames: make(chan codec.Frame, 64),
-		ctrl:   make(chan struct{}, 1),
-		done:   make(chan struct{}),
-		loaded: make(chan loadResult, 1),
+		mgr:      mgr,
+		n:        n,
+		bin:      mgr.sandboxBin,
+		frames:   make(chan codec.Frame, 64),
+		ctrl:     make(chan struct{}, 1),
+		done:     make(chan struct{}),
+		loaded:   make(chan loadResult, 1),
+		rendered: make(chan struct{}, 1),
 	}
+}
+
+// sendRender asks for a render of in for frame; the chain has already marked
+// the shader rendering (node.renderFrame).
+func (w *worker) sendRender(in *state.State, seq uint64, frame int64) {
+	w.qmu.Lock()
+	w.render = &renderReq{in: in, seq: seq, frame: frame}
+	w.qmu.Unlock()
+	w.sendCmd(cmdRender)
 }
 
 // reportLoaded hands a load result to PrepareShader, if nothing has yet.
@@ -138,13 +164,6 @@ func (w *worker) sendCmd(c workerCmd) {
 // told to stop (which requires the run loop to exit). The Manager lock is
 // never held here, so a queue can always make progress.
 func (w *worker) drainCmds() (stopped bool) {
-	// beatPushed tracks whether a cmdBeat has been serviced this drain batch,
-	// so a burst of beats queued while the run loop was busy (e.g. wedged in a
-	// slow write) coalesce into one push: the mailbox is latest-value, so the
-	// intermediate beats carry nothing new and a single latest push per batch
-	// is sufficient. Structural commands (restart/set-script/stop) still reset
-	// the batch, so they never get coalesced away.
-	beatPushed := false
 	for {
 		w.qmu.Lock()
 		if len(w.pending) == 0 {
@@ -156,7 +175,6 @@ func (w *worker) drainCmds() (stopped bool) {
 		w.qmu.Unlock()
 		switch c {
 		case cmdSetScript:
-			beatPushed = false
 			// A script change is explicit user intent: cancel any start-failure
 			// backoff and give the new script a fresh attempt immediately. When
 			// the process is gone (capped/error), spawn a new one; otherwise
@@ -172,17 +190,18 @@ func (w *worker) drainCmds() (stopped bool) {
 				w.spawnSendScript()
 			}
 		case cmdRestart:
-			beatPushed = false
 			w.armRespawn()
-		case cmdBeat:
-			if beatPushed {
-				continue
+		case cmdTick:
+			// Nothing to do but wake: the heartbeat check after this drain
+			// and maybeSpawn below run on every wake.
+		case cmdRender:
+			w.qmu.Lock()
+			req := w.render
+			w.render = nil
+			w.qmu.Unlock()
+			if req != nil {
+				w.pushRender(req)
 			}
-			// Master beat: the pump drives rendering. Push the latest input
-			// state to the sandbox even if unchanged — the STATE frame IS the
-			// render trigger for the sandbox's master-aligned clock.
-			beatPushed = true
-			w.pushState()
 		case cmdStop:
 			w.stopGracefully()
 			return true
@@ -192,8 +211,8 @@ func (w *worker) drainCmds() (stopped bool) {
 	// change is written (and replays) before any new statement runs.
 	w.dispatchEvals()
 	// Fire any respawn whose backoff came due while the queue drained (or
-	// earlier — no processes exist to wake us otherwise). Called every beat,
-	// so a pending spawn lands on the first beat past its due time.
+	// earlier — no processes exist to wake us otherwise). Called every frame
+	// (cmdTick), so a pending spawn lands on the first frame past its due time.
 	w.maybeSpawn()
 	return stopped
 }
@@ -283,35 +302,31 @@ func (w *worker) enterStartFailure() {
 	m.Logger.Warn("sandbox failed to start; not retrying", "shader", w.n.id, "max_fails", w.mgr.MaxStartFails)
 }
 
-// pushState writes the current input mailbox to the sandbox when it changed.
-// A muted sandbox still receives fresh input so it keeps executing (§8.1, its
-// output is discarded downstream); mute is a pipeline switch, not a pause.
-func (w *worker) pushState() {
+// pushRender writes a render the chain asked for to the sandbox: RENDER, the
+// input and the frame it's for. With no process to write to, the shader isn't
+// rendering after all, and the chain moves on without it.
+func (w *worker) pushRender(req *renderReq) {
 	n := w.n
-	in := n.in.Load()
-	if in == nil {
-		return
-	}
-	st, seq := in.Get()
-	if st == nil {
+	if w.proc == nil {
+		n.renderFrame.CompareAndSwap(req.frame, 0)
 		return
 	}
 	// Skip frames only counts real mid-run coalescing: the first push after
 	// spawn starts with lastPushed=0, so the mailbox may already have advanced
 	// during startup — that cold-start gap is not a pipeline drop.
 	var skip uint64
-	if w.lastPushed != 0 && seq > w.lastPushed+1 {
-		skip = seq - w.lastPushed - 1
+	if w.lastPushed != 0 && req.seq > w.lastPushed+1 {
+		skip = req.seq - w.lastPushed - 1
 	}
-	w.lastPushed = seq
+	w.lastPushed = req.seq
 	w.lastPushAt = time.Now()
-	w.mgr.probePush(w.n.id, skip, w.lastPushAt, st.InitialTime)
-	packed, err := w.mgr.packState(st)
+	w.mgr.probePush(n.id, skip, w.lastPushAt, req.in.InitialTime)
+	packed, err := w.mgr.packState(req.in)
 	if err != nil {
+		n.renderFrame.CompareAndSwap(req.frame, 0)
 		return
 	}
-	w.write(codec.TypeState, packed)
-
+	w.write(codec.TypeRender, codec.RenderPayload(req.frame, packed))
 }
 
 func (w *worker) run(ctx context.Context) {
@@ -319,11 +334,10 @@ func (w *worker) run(ctx context.Context) {
 	defer w.mgr.wg.Done()
 	w.spawn()
 	w.spawnSendScript()
-	// Master-beat model: there is no per-node render clock. The pump sends a
-	// cmdBeat to this worker every pumpInterval; the select wakes at master
-	// cadence and each beat pushes the latest state (the STATE frame is the
-	// sandbox's render trigger). Heartbeat watchdog runs on every wake (≈ each
-	// beat), ample for the 3s TTL.
+	// There is no per-node render clock: the chain (manager.go) asks for each
+	// render (cmdRender, a RENDER frame to the sandbox), and the pump wakes
+	// every worker each frame (cmdTick). The heartbeat watchdog runs on every
+	// wake (≈ each frame), ample for the 3s TTL.
 	for {
 		select {
 		case <-ctx.Done():
@@ -400,6 +414,8 @@ func (w *worker) spawn() {
 	// predecessor would otherwise mark a start-failing sandbox "proven" and
 	// defeat the #35 backoff).
 	w.n.uptime.Store(0)
+	// Nor is a fresh process rendering anything the chain asked of the last.
+	w.n.renderFrame.Store(0)
 	if err := cmd.Start(); err != nil {
 		w.mgr.Logger.Error("start sandbox", "shader", w.n.id, "err", err)
 		w.reportLoaded(loadResult{noProcess: true, msg: err.Error()})
@@ -492,8 +508,10 @@ func (w *worker) stopProcess() {
 	w.procExit = nil
 	w.cmdMu.Unlock()
 	w.failEvals()
-	// The process is (or is about to be) gone; its sockets died with it.
+	// The process is (or is about to be) gone; its sockets died with it, and
+	// any render it was doing.
 	w.n.ports.Store(nil)
+	w.n.renderFrame.Store(0)
 }
 
 func (w *worker) handleFrame(f codec.Frame) {
