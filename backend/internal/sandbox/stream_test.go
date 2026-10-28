@@ -375,10 +375,13 @@ fetch('` + srv.URL + `').then(function (res) { return res.text(); })
   .catch(function (e) { console.log('LARGE:' + e); });
 function update(prev, current_time, initial_time) { return { lights: [] }; }
 `
-	br, inW, _, _, _, logs, commit := newSandbox(t, script)
+	// It's a test of size, not speed: text()'s last continuation joins and
+	// decodes all 9 MiB at once, which a busy CI runner can't always do in the
+	// 100 ms a shader gets, and the whole read can take it seconds.
+	br, inW, _, _, _, logs, commit := newSandboxWith(t, script, func(r *Runner) { r.jsDeadline = 30 * time.Second })
 	defer inW.Close()
 	commit()
-	waitLog(t, br, logs, fmt.Sprintf("LARGE:%d", size), 10*time.Second)
+	waitLog(t, br, logs, fmt.Sprintf("LARGE:%d", size), 30*time.Second)
 }
 
 // TestFetchQueuesPastOpenLimit: past maxOpenFetches open bodies, a fetch waits
