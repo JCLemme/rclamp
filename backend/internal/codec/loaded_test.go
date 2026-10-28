@@ -26,6 +26,18 @@ func TestLoadedPayloadRoundtrip(t *testing.T) {
 	}
 }
 
+// TestRenderPayloadRoundtrip pins the RENDER payload shape: frame time (u64
+// LE) + packed state.
+func TestRenderPayloadRoundtrip(t *testing.T) {
+	ms, packed, err := ParseRender(RenderPayload(1761600000010, []byte{1, 2, 3}))
+	if err != nil || ms != 1761600000010 || !bytes.Equal(packed, []byte{1, 2, 3}) {
+		t.Fatalf("roundtrip: ms=%d packed=% x err=%v", ms, packed, err)
+	}
+	if _, _, err := ParseRender([]byte{1, 2, 3}); err == nil {
+		t.Fatal("short payload parsed")
+	}
+}
+
 // TestLoadedOKOnWire pins a plain LOADED frame's bytes, which the api tests'
 // shell-script sandbox writes with printf.
 func TestLoadedOKOnWire(t *testing.T) {

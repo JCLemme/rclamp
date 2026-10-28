@@ -154,6 +154,24 @@ func waitLogCount(t *testing.T, br *bufio.Reader, logs *[]string, want string, c
 	}
 }
 
+// commitUntilLog commits until a log containing want has appeared: a commit
+// is rendered on arrival, so the first can come before a datagram just sent
+// is queued for the shader to read.
+func commitUntilLog(t *testing.T, logs *[]string, commit func() *state.State, want string, timeout time.Duration) {
+	t.Helper()
+	for deadline := time.Now().Add(timeout); ; time.Sleep(2 * time.Millisecond) {
+		commit()
+		for _, m := range *logs {
+			if strings.Contains(m, want) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for log containing %q (have %v)", want, *logs)
+		}
+	}
+}
+
 func sendUDP(t *testing.T, host string, port int, data []byte) {
 	t.Helper()
 	conn, err := net.Dial("udp4", net.JoinHostPort(host, fmt.Sprintf("%d", port)))
@@ -245,9 +263,8 @@ function update(prev, current_time, initial_time) {
 	}
 	sendUDP(t, "127.0.0.1", port, pkt256)
 	sendUDP(t, "127.0.0.1", port, pkt200)
-	commit()
-	waitLog(t, br, logs, "UDP_PKT len=256 ok=true host=127.0.0.1", 3*time.Second)
-	waitLog(t, br, logs, "UDP_PKT len=200 ok=true host=127.0.0.1", 3*time.Second)
+	commitUntilLog(t, logs, commit, "UDP_PKT len=256 ok=true host=127.0.0.1", 3*time.Second)
+	commitUntilLog(t, logs, commit, "UDP_PKT len=200 ok=true host=127.0.0.1", 3*time.Second)
 }
 
 // TestUDPSendRoundTrip sends from the shader to a test-owned socket and
@@ -447,8 +464,7 @@ function update(prev, current_time, initial_time) {
 		return len(s) == 1 && s[0].Port == port
 	}, 5*time.Second)
 	sendUDP(t, "127.0.0.1", port, []byte{1})
-	commit()
-	waitLog(t, br, logs, "UDP_RELOAD:got", 3*time.Second)
+	commitUntilLog(t, logs, commit, "UDP_RELOAD:got", 3*time.Second)
 }
 
 // TestUDPMulticastRecv joins a multicast group and asserts a packet sent to

@@ -517,7 +517,9 @@ setup();
 `
 	_, inW, _, _, _, _, commit := newSandbox(t, script)
 	defer inW.Close()
-	for i := 0; i < 8; i++ {
+	// Commits for a while, not a count of them: a commit is rendered on
+	// arrival, so a few take less than the 5 ms timer.
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
 		st := commit()
 		for _, l := range st.Lights {
 			if l.ID == 1 && int(l.Channels["red"]) == 7 {

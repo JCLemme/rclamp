@@ -23,6 +23,7 @@ const (
 	TypeEval      = 0x0A // -> sandbox        u32 req id + JS source to run (additive)
 	TypeEvalResp  = 0x0B // sandbox ->        u32 req id + u8 flags + result string
 	TypeLoaded    = 0x0C // sandbox ->        u8 outcome + message: how a SET_SCRIPT went (additive)
+	TypeRender    = 0x0D // -> sandbox        u64 frame time + packed light state: render that frame (additive)
 )
 
 // Frame is a decoded envelope.
@@ -158,6 +159,23 @@ func LoadedPayload(outcome uint8, msg string) []byte {
 	b[0] = outcome
 	copy(b[1:], msg)
 	return b
+}
+
+// RenderPayload builds a RENDER payload: the frame time it's for (ms since
+// the Unix epoch, u64 LE), then the packed input state (§7.3).
+func RenderPayload(frameMS int64, packed []byte) []byte {
+	b := make([]byte, 8+len(packed))
+	binary.LittleEndian.PutUint64(b, uint64(frameMS))
+	copy(b[8:], packed)
+	return b
+}
+
+// ParseRender splits a RENDER payload into its frame time and packed state.
+func ParseRender(p []byte) (frameMS int64, packed []byte, err error) {
+	if len(p) < 8 {
+		return 0, nil, fmt.Errorf("render payload short")
+	}
+	return int64(binary.LittleEndian.Uint64(p)), p[8:], nil
 }
 
 // ParseLoaded splits a LOADED payload.

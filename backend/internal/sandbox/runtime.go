@@ -55,11 +55,9 @@ const (
 	// MaxEvalResult caps the EVAL_RESP message. A result near the 16 MiB frame
 	// cap would make the orchestrator's ReadFrame fail and drop the pipe.
 	MaxEvalResult = 64 << 10
-	// idlePoll is the sandbox's idle wake granularity between master beats.
-	// The orchestrator sends a STATE beat every pumpInterval; a short poll
-	// captures each beat within ~1ms of arrival (so render cadence tracks the
-	// master rather than a drifting local clock) while still letting timers
-	// and the STATUS heartbeat run between beats.
+	// idlePoll is the longest the Run loop idles between passes. Input wakes
+	// it at once (idleWake); the poll is for timers, streaming bodies and the
+	// STATUS heartbeat, which run between renders.
 	idlePoll = time.Millisecond
 )
 
@@ -96,7 +94,7 @@ type Runner struct {
 	layout   *state.Layout
 
 	scriptCh chan []byte
-	stateCh  chan *state.State
+	stateCh  chan stateIn
 	fetchCh  chan fetchResult
 	evalCh   chan evalReq
 
@@ -110,6 +108,10 @@ type Runner struct {
 	badValueLog time.Time
 
 	latest *state.State
+	// frameMS is the frame the latest input is to be rendered for (a RENDER),
+	// in ms; 0 for a plain STATE or a reload's own render, which render for
+	// now.
+	frameMS int64
 
 	// timers is a FIFO priority queue: entries ordered by (at, id), so
 	// co-due timers fire in scheduling order, not Go-map iteration order
@@ -160,6 +162,11 @@ type Runner struct {
 	// orchestrator respawn a clean process instead of hanging on the
 	// now-unusable isolate (clean#30).
 	terminated chan struct{}
+	// idleWake rouses the Run loop from its idle wait when readLoop has
+	// queued something (cap 1, signalled without blocking): a RENDER is
+	// rendered on arrival, not on the next idle poll, so a chain of shaders
+	// isn't slowed a poll at every step.
+	idleWake chan struct{}
 
 	startTime time.Time
 }
@@ -223,7 +230,7 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		in:         bufio.NewReader(in),
 		out:        out,
 		scriptCh:   make(chan []byte, 1),
-		stateCh:    make(chan *state.State, 1),
+		stateCh:    make(chan stateIn, 1),
 		fetchCh:    make(chan fetchResult, 64),
 		evalCh:     make(chan evalReq, evalQueue),
 		timers:     timerHeap{},
@@ -237,6 +244,7 @@ func New(in io.Reader, out io.Writer) (*Runner, error) {
 		watchStop:  make(chan struct{}),
 		stdinDone:  make(chan struct{}),
 		terminated: make(chan struct{}),
+		idleWake:   make(chan struct{}, 1),
 	}
 	// Pi-sized heap constraints: most shaders are tiny, so cap the initial heap
 	// at 1 MiB (V8 GCs early and the nursery stays small instead of growing to
@@ -376,6 +384,8 @@ func (r *Runner) Run() error {
 
 	lastBeat := time.Now()
 	var latencyMS, latCount int64
+	idle := time.NewTimer(idlePoll)
+	defer idle.Stop()
 
 	for {
 		select {
@@ -385,19 +395,18 @@ func (r *Runner) Run() error {
 			return nil // isolate poisoned → respawn a clean process
 		default:
 		}
-		// Master-beat model: rendering is edge-triggered on STATE arrival — the
-		// orchestrator sends one STATE per pump beat, so update() runs at master
-		// cadence with all sandboxes phase-locked, instead of each process
-		// re-running on its own free-running clock. A state that arrives while
-		// update() is running coalesces in stateCh (cap 1, latest wins): a slow
-		// shader drops beats for its own lights only, never stalling anyone.
+		// Rendering is edge-triggered on input arrival: the orchestrator's
+		// chain sends a RENDER when it's this shader's turn in a frame (scene,
+		// chain.go), so update() runs on the frame clock, not on a free-running
+		// one of its own. An input that arrives while update() is running
+		// coalesces in stateCh (cap 1, latest wins).
 		var beat bool
 		select {
 		case raw := <-r.scriptCh:
 			r.applyScript(raw)
 			beat = true // render promptly after a (re)load
-		case st := <-r.stateCh:
-			r.latest = st
+		case in := <-r.stateCh:
+			r.latest, r.frameMS = in.st, in.frameMS
 			beat = true
 		case fr := <-r.fetchCh:
 			r.resolveFetch(fr)
@@ -447,11 +456,32 @@ func (r *Runner) Run() error {
 			latencyMS, latCount = 0, 0
 		}
 
-		// Pace by beat arrival: idle-poll briefly between beats (timers and
-		// heartbeat still get serviced) so each STATE is rendered within ~1ms
-		// of arrival and cadence tracks the master's beats.
-		time.Sleep(idlePoll)
+		// Idle until readLoop queues something (a RENDER is rendered on
+		// arrival), or idlePoll passes: timers, streaming bodies and the
+		// heartbeat are serviced at least that often.
+		idle.Reset(idlePoll)
+		select {
+		case <-r.idleWake:
+		case <-idle.C:
+		case <-r.stdinDone:
+		case <-r.terminated:
+		}
 	}
+}
+
+// poke wakes the Run loop from its idle wait, if it isn't awake already.
+func (r *Runner) poke() {
+	select {
+	case r.idleWake <- struct{}{}:
+	default:
+	}
+}
+
+// stateIn is an input to render: from a STATE (frameMS 0, rendered for now)
+// or a RENDER (rendered for the frame frameMS, ms since the Unix epoch).
+type stateIn struct {
+	st      *state.State
+	frameMS int64
 }
 
 // readLoop reads wire frames from stdin; never touches V8.
@@ -479,23 +509,33 @@ func (r *Runner) readLoop() {
 				<-r.scriptCh
 				r.scriptCh <- fr.Payload
 			}
-		case codec.TypeState:
+		case codec.TypeState, codec.TypeRender:
 			r.layoutMu.RLock()
 			layout := r.layout
 			r.layoutMu.RUnlock()
 			if layout == nil {
 				continue
 			}
-			st, err := state.Unpack(fr.Payload, layout)
+			in := stateIn{}
+			packed := fr.Payload
+			if fr.Type == codec.TypeRender {
+				var err error
+				if in.frameMS, packed, err = codec.ParseRender(fr.Payload); err != nil {
+					r.logInfo("bad render frame: " + err.Error())
+					continue
+				}
+			}
+			st, err := state.Unpack(packed, layout)
 			if err != nil {
 				r.logInfo("bad state frame: " + err.Error())
 				continue
 			}
+			in.st = st
 			select {
-			case r.stateCh <- st:
+			case r.stateCh <- in:
 			default:
 				<-r.stateCh
-				r.stateCh <- st
+				r.stateCh <- in
 			}
 		case codec.TypeEval:
 			id, code, err := codec.ParseEval(fr.Payload)
@@ -509,6 +549,7 @@ func (r *Runner) readLoop() {
 				_ = r.writeOut(codec.TypeEvalResp, codec.EvalRespPayload(id, codec.EvalBusy, "sandbox eval queue full"))
 			}
 		}
+		r.poke()
 	}
 }
 
@@ -557,6 +598,9 @@ func (r *Runner) applyScript(raw []byte) {
 	}
 	r.setUpdate(fn)
 	r.failed = false
+	// The render a load makes at once keeps frameMS: a RENDER that arrived
+	// while the script was loading is the frame the orchestrator is waiting
+	// on, and that render is its answer.
 	// Optional initial_state (§7.2) seeds a freshly spawned shader with the
 	// current scene so it can run before its first STATE frame arrives.
 	// Layout is read under the lock: readLoop publishes SET_LAYOUT on another
@@ -695,10 +739,19 @@ func (r *Runner) tick(now time.Time) {
 	if layout == nil || input == nil {
 		return
 	}
+	// A RENDER is for its frame: update() is told that frame's time, and the
+	// output is stamped with it, whenever the input below was made.
 	curMS := now.UnixMilli()
+	if r.frameMS != 0 {
+		curMS = r.frameMS
+	}
 	initMS := input.InitialTime
 	if initMS == 0 {
 		initMS = curMS
+	}
+	stampMS := initMS
+	if r.frameMS != 0 {
+		stampMS = r.frameMS
 	}
 	j, _ := json.Marshal(input.ToJSObject(layout))
 	prevVal, err := v8.JSONParse(r.ctx, string(j))
@@ -745,9 +798,9 @@ func (r *Runner) tick(now time.Time) {
 		return
 	}
 	// update() no longer emits initial_time: the sandbox stamps the output
-	// with the input's timestamp, so shaders cannot corrupt it and it survives
-	// the pipeline by construction (§7.4).
-	st := &state.State{InitialTime: initMS}
+	// with the input's timestamp (a RENDER's, its frame's), so shaders cannot
+	// corrupt it and it survives the pipeline by construction (§7.4).
+	st := &state.State{InitialTime: stampMS}
 	for _, l := range out.Lights {
 		ls := state.LightState{ID: l.ID, Channels: map[string]float32{}}
 		for name, raw := range l.Channels {
@@ -1223,6 +1276,7 @@ func (r *Runner) startFetch(job *fetchJob) {
 func (r *Runner) sendFetchResult(fr fetchResult) {
 	select {
 	case r.fetchCh <- fr:
+		r.poke()
 	case <-r.watchStop:
 	}
 }
