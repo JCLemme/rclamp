@@ -2,7 +2,8 @@
 # room, replacing the Raspberry Pi.
 { ... }:
 let
-  keys = builtins.attrValues (import ../../keys.nix);
+  keyring = import ../../keys.nix;
+  keys = builtins.attrValues keyring;
 in
 {
   imports = [
@@ -34,7 +35,12 @@ in
   users.users.rose = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
-    openssh.authorizedKeys.keys = keys;
+    openssh.authorizedKeys.keys = [ keyring.rose ];
+  };
+  users.users.lem = {
+    isNormalUser = true;
+    extraGroups = [ "wheel" ];
+    openssh.authorizedKeys.keys = [ keyring.lem ];
   };
   users.users.root.openssh.authorizedKeys.keys = keys;
   security.sudo.wheelNeedsPassword = false;
