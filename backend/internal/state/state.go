@@ -11,6 +11,15 @@ import (
 // a coordinated format change across every sandbox and the websocket sink.
 const FormatRev uint16 = 1
 
+// LumensPerBrightness is what brightness 1.0 means: 1000 lm, a fixed unit
+// (§4.2), not any one light's maximum.
+const LumensPerBrightness = 1000
+
+// OnThreshold is the relay cut: a relay light is on when its `on` channel is
+// >= OnThreshold (§4.2). 1 is on and 0 is off; anything in between switches at
+// the halfway point.
+const OnThreshold = 0.5
+
 // Layout is the name<->ordinal channel mapping plus id width, fixed per
 // process by the config. Names never ride the wire; the layout resolves them.
 type Layout struct {

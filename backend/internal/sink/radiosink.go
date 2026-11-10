@@ -75,7 +75,7 @@ func mapRelays(st *state.State) map[broadcast.LightID]bool {
 			continue
 		}
 		if v, ok := ls.Channels["on"]; ok {
-			relays[broadcast.LightID(strconv.Itoa(ls.ID))] = v >= OnThreshold
+			relays[broadcast.LightID(strconv.Itoa(ls.ID))] = v >= state.OnThreshold
 		}
 	}
 	return relays
@@ -90,7 +90,7 @@ func lemtoneFromChannels(ch map[string]float32) (broadcast.Lemtone, bool) {
 	if !ok {
 		return broadcast.Lemtone{}, false
 	}
-	v := broadcast.Lemtone{A: ch["a"], B: ch["b"], Lm: brightness * LumensPerBrightness, F: 1}
+	v := broadcast.Lemtone{A: ch["a"], B: ch["b"], Lm: brightness * state.LumensPerBrightness, F: 1}
 	if f, ok := ch["fidelity"]; ok {
 		v.F = f
 	}
