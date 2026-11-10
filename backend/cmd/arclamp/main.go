@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"arclamp/internal/api"
+	"arclamp/internal/artnet"
 	"arclamp/internal/auth"
 	"arclamp/internal/broadcast"
+	"arclamp/internal/dmx"
 	"arclamp/internal/radios"
 	"arclamp/internal/scene"
 	"arclamp/internal/sink"
@@ -49,6 +51,7 @@ func run(args []string) error {
 	devToken := fs.String("dev-token", "", "in-memory dev token escape hatch")
 	dryRun := fs.Bool("dry-run", false, "simulation only: log states; no ws sink, no radio broadcast")
 	radiosPath := fs.String("radios", "radios.json", "radio deployment config")
+	dmxPath := fs.String("dmx", "", "DMX deployment config (empty = no DMX output; ignored in --dry-run)")
 	auditPath := fs.String("audit", "audit.log", "audit log path (empty = stdout)")
 	authPath := fs.String("auth", "", "auth config (CORS allowlist); missing = permissive")
 	fs.Parse(args)
@@ -110,11 +113,30 @@ func run(args []string) error {
 		mgr.RegisterSink(sink.NewRadioSink(orch, logger))
 	}
 
+	// DMX is additive and opt-in: a separate deployment config, no dependency
+	// on radios.json, and no hardware path in dry-run.
+	var dmxHub *dmx.Hub
+	if !*dryRun && *dmxPath != "" {
+		dcfg, err := dmx.Load(*dmxPath, mgr.Layout())
+		if err != nil {
+			return fmt.Errorf("dmx: %w", err)
+		}
+		outs, err := buildDMXOutputs(dcfg)
+		if err != nil {
+			return fmt.Errorf("dmx: %w", err)
+		}
+		dmxHub = dmx.NewHub(outs, logger)
+		mgr.RegisterSink(sink.NewDMXSink(dmx.NewRouter(dcfg), dmxHub))
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	if orch != nil {
 		orch.Start(ctx)
+	}
+	if dmxHub != nil {
+		dmxHub.Start(ctx)
 	}
 
 	runDone := make(chan struct{})
@@ -186,8 +208,41 @@ func run(args []string) error {
 	if orch != nil {
 		orch.Stop()
 	}
+	if dmxHub != nil {
+		dmxHub.Stop()
+	}
 	<-runDone // wait for sandbox teardown and websocket hub close (§8.4)
 	return nil
+}
+
+// buildDMXOutputs constructs the configured senders. dmx.Load has already
+// validated every output's protocol and universe addresses; a second transport
+// gets its constructor here. On failure, senders already built are closed.
+func buildDMXOutputs(cfg *dmx.Config) ([]*dmx.Output, error) {
+	var outs []*dmx.Output
+	closeAll := func() {
+		for _, o := range outs {
+			_ = o.Sender.Close()
+		}
+	}
+	for _, oc := range cfg.Outputs {
+		universes := make(map[string]dmx.ArtNetUniverse, len(oc.Universes))
+		for _, name := range oc.Universes {
+			universes[name] = *cfg.Universes[name].ArtNet
+		}
+		s, err := artnet.NewSender(oc.Target, universes)
+		if err != nil {
+			closeAll()
+			return nil, fmt.Errorf("output %q: %w", oc.Name, err)
+		}
+		outs = append(outs, &dmx.Output{
+			Name:      oc.Name,
+			Universes: oc.Universes,
+			Refresh:   oc.Refresh(),
+			Sender:    s,
+		})
+	}
+	return outs, nil
 }
 
 func loadPrelude(path string) string {

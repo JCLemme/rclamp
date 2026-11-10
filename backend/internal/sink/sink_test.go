@@ -46,7 +46,7 @@ func discardLogger() *slog.Logger {
 
 // TestOnThreshold ensures the relay on/off cut is at on >= 0.5.
 func TestOnThreshold(t *testing.T) {
-	if OnThreshold != 0.5 {
-		t.Fatalf("OnThreshold = %v, want 0.5", OnThreshold)
+	if state.OnThreshold != 0.5 {
+		t.Fatalf("OnThreshold = %v, want 0.5", state.OnThreshold)
 	}
 }
