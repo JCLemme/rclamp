@@ -46,8 +46,17 @@ in
   security.sudo.wheelNeedsPassword = false;
 
   services.tailscale.enable = true;
-  # arclamp's :8080 is open on the tailnet only; elsewhere just SSH.
+  # arclamp's :8080 is open on the tailnet only; elsewhere SSH, and DMX.
   networking.firewall.trustedInterfaces = [ "tailscale0" ];
+  # DMX for shaders that listen for it (udp.bind), from anywhere on the
+  # space's network: sACN (5568), unicast or multicast, and Art-Net (6454).
+  networking.firewall.allowedUDPPorts = [
+    5568
+    6454
+  ];
+  # IGMP's queries in, so the host answers them: switches that snoop IGMP
+  # stop sending a multicast group to a host that doesn't.
+  networking.firewall.extraCommands = "iptables -A nixos-fw -p igmp -j nixos-fw-accept";
 
   nix.settings = {
     experimental-features = [
