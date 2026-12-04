@@ -633,27 +633,22 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	}
 }
 
-// readRealPrelude loads prelude.js (+ optional prelude-url.js bundle) from
-// disk exactly as cmd/arclamp composes them, returning the combined source.
+// readRealPrelude loads the dev prelude.js from disk, as cmd/arclamp does.
 func readRealPrelude(t *testing.T) string {
 	t.Helper()
 	pre, err := os.ReadFile("../../config/dev/prelude.js")
 	if err != nil {
 		t.Fatal(err)
 	}
-	urlB, err := os.ReadFile("../../config/dev/prelude-url.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(pre) + "\n" + string(urlB)
+	return string(pre)
 }
 
-// TestFetchPostJSONBody pins browser POST semantics through the real prelude: a
-// non-string body is JSON.stringify'd with an automatic application/json
-// Content-Type, and a lowercase method is uppercased on the wire.
-func TestFetchPostJSONBody(t *testing.T) {
+// TestFetchRequestBodies pins the standard request side on the wire: a body
+// is extracted by its type (anything else converts to a string), Content-Type
+// follows from it unless set, and only the standard methods are normalized.
+func TestFetchRequestBodies(t *testing.T) {
 	type gotReq struct{ method, ct, body string }
-	got := make(chan gotReq, 1)
+	got := make(chan gotReq, 4)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
 		got <- gotReq{r.Method, r.Header.Get("Content-Type"), string(b)}
@@ -663,12 +658,12 @@ func TestFetchPostJSONBody(t *testing.T) {
 
 	script := readRealPrelude(t) + `
 function update(prev, current_time, initial_time) { return { lights: [] }; }
-function setup() {
-  fetch('` + srv.URL + `', { method: 'post', body: { v: 1 } }).then(function (res) {
-    console.log('POSTDONE:' + res.status);
-  });
-}
-setup();
+var u = '` + srv.URL + `';
+fetch(u, { method: 'post', body: { v: 1 } })
+  .then(function () { return fetch(u, { method: 'patch', body: new Uint8Array([104, 105]) }); })
+  .then(function () { return fetch(u, { method: 'PUT', body: new URLSearchParams({ a: 'b c' }) }); })
+  .then(function () { return fetch(u, { method: 'POST', body: 'x', headers: { 'Content-Type': 'text/csv' } }); })
+  .then(function (res) { console.log('POSTDONE:' + res.status); });
 `
 	br, inW, _, _, _, logs, commit := newSandbox(t, script)
 	defer inW.Close()
@@ -676,19 +671,21 @@ setup();
 		commit()
 	}
 	waitLog(t, br, logs, "POSTDONE:204", 3*time.Second)
-	select {
-	case g := <-got:
-		if g.method != "POST" {
-			t.Fatalf("method = %q, want POST (uppercased)", g.method)
+	want := []gotReq{
+		{"POST", "text/plain;charset=UTF-8", "[object Object]"},
+		{"patch", "", "hi"},
+		{"PUT", "application/x-www-form-urlencoded;charset=UTF-8", "a=b+c"},
+		{"POST", "text/csv", "x"},
+	}
+	for _, w := range want {
+		select {
+		case g := <-got:
+			if g != w {
+				t.Errorf("server saw %+v, want %+v", g, w)
+			}
+		default:
+			t.Fatalf("server never saw %+v", w)
 		}
-		if g.ct != "application/json" {
-			t.Fatalf("content-type = %q, want application/json", g.ct)
-		}
-		if g.body != `{"v":1}` {
-			t.Fatalf("body = %q, want {\"v\":1}", g.body)
-		}
-	default:
-		t.Fatal("server never saw a request")
 	}
 }
 
@@ -724,10 +721,19 @@ setup();
 	}
 }
 
-// TestURLPolyfill pins the WHATWG URL/URLSearchParams bundle: hostname,
-// searchParams get/set, object-construction, and percent-encoding.
+// TestURLPolyfill pins the built-in URL/URLSearchParams (web/url.js):
+// hostname, searchParams get/set, object-construction, and percent-encoding.
+// The bundle loaded again by a script, as the retired prelude-url.js was,
+// finds URL native and leaves fetch alone.
 func TestURLPolyfill(t *testing.T) {
+	bundle, err := webFS.ReadFile("web/url.js")
+	if err != nil {
+		t.Fatal(err)
+	}
 	script := readRealPrelude(t) + `
+var builtinFetch = fetch;
+` + string(bundle) + `
+console.log('URL_FETCH:' + (fetch === builtinFetch));
 var u = new URL('https://example.com/a?x=1');
 u.searchParams.set('z', '3');
 console.log('URL_HOST:' + u.hostname);
@@ -743,6 +749,7 @@ function update(prev, current_time, initial_time) { return { lights: [] }; }
 	for i := 0; i < 4; i++ {
 		commit()
 	}
+	waitLog(t, br, logs, "URL_FETCH:true", 3*time.Second)
 	waitLog(t, br, logs, "URL_HOST:example.com", 3*time.Second)
 	waitLog(t, br, logs, "URL_X:1", 3*time.Second)
 	waitLog(t, br, logs, "URL_Z:3", 3*time.Second)

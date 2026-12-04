@@ -45,7 +45,7 @@ func run(args []string) error {
 	tokensPath := fs.String("tokens", "service_tokens.json", "service token registry")
 	tokenKey := fs.String("token-key", "token.key", "token registry signing key (root-owned; boot error if missing)")
 	preludePath := fs.String("prelude", "prelude.js", "prelude JS injected into shaders")
-	preludeURLPath := fs.String("prelude-url", "prelude-url.js", "JS prepended after the prelude (URL/URLSearchParams polyfill); empty file = skipped")
+	preludeURLPath := fs.String("prelude-url", "prelude-url.js", "JS prepended after the prelude; missing file = skipped (URL/URLSearchParams are built into the sandbox now)")
 	sandboxBin := fs.String("sandbox", "sandbox", "sandbox binary path")
 	addr := fs.String("addr", ":8080", "HTTP listen address")
 	devToken := fs.String("dev-token", "", "in-memory dev token escape hatch")
@@ -81,8 +81,9 @@ func run(args []string) error {
 	}
 	var verifier auth.Verifier = verifiers
 
-	// The prelude string is the composed prelude + optional URL/URLSearchParams
-	// bundle (prelude-url.js), both re-read together on SIGHUP. §5.6.
+	// The prelude string is the composed prelude + an optional second file
+	// (-prelude-url, once the URL/URLSearchParams bundle, which the sandbox
+	// now has built in), both re-read together on SIGHUP. §5.6.
 	var preludeMu sync.RWMutex
 	prelude := loadPrelude(*preludePath) + "\n" + loadPrelude(*preludeURLPath)
 	preludeSrc := func() string {

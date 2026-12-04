@@ -27,7 +27,7 @@ GO  := go
 
 # Default: run the dev server (flags point at config/dev/, sandbox from BIN).
 run:
-	$(GO) run ./cmd/arclamp -config config/dev/lights.json -tokens config/dev/service_tokens.json -token-key config/dev/token.key -prelude config/dev/prelude.js -prelude-url config/dev/prelude-url.js -radios config/dev/radios.json -sandbox $(BIN)/sandbox -audit config/dev/audit.log
+	$(GO) run ./cmd/arclamp -config config/dev/lights.json -tokens config/dev/service_tokens.json -token-key config/dev/token.key -prelude config/dev/prelude.js -radios config/dev/radios.json -sandbox $(BIN)/sandbox -audit config/dev/audit.log
 
 # Build all three binaries into bin/ (same layout scripts/build.sh produces).
 build:

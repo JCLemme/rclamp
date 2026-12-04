@@ -88,6 +88,89 @@
 		return s;
 	};
 
+	// pairIterable gives an interface WebIDL's iterable<K, V> (pair iterator)
+	// members: entries, keys, values, forEach and @@iterator, over pairs(obj),
+	// called afresh at every step so the iteration sees changes made during it.
+	var IteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
+	web.pairIterable = function (C, iface, slots, pairs) {
+		var iterators = new WeakMap();
+		var iteratorPrototype = Object.create(IteratorPrototype);
+		web.members(iteratorPrototype, {
+			next() {
+				var it = web.brand(iterators, this, iface + " Iterator");
+				var list = pairs(it.target);
+				if (it.index >= list.length) return { value: undefined, done: true };
+				var pair = list[it.index++];
+				var value = it.kind === "key" ? pair[0] : it.kind === "value" ? pair[1] : [pair[0], pair[1]];
+				return { value: value, done: false };
+			}
+		});
+		Object.defineProperty(iteratorPrototype, Symbol.toStringTag, { value: iface + " Iterator", configurable: true });
+		function iterator(target, kind) {
+			var it = Object.create(iteratorPrototype);
+			iterators.set(it, { target: target, kind: kind, index: 0 });
+			return it;
+		}
+		web.members(C.prototype, {
+			entries() {
+				web.brand(slots, this, iface);
+				return iterator(this, "key+value");
+			},
+			keys() {
+				web.brand(slots, this, iface);
+				return iterator(this, "key");
+			},
+			values() {
+				web.brand(slots, this, iface);
+				return iterator(this, "value");
+			},
+			forEach(callback, thisArg = undefined) {
+				web.brand(slots, this, iface);
+				if (typeof callback !== "function") {
+					throw new TypeError("Failed to execute 'forEach' on '" + iface + "': parameter 1 is not of type 'Function'");
+				}
+				var list = pairs(this);
+				for (var i = 0; i < list.length; i++) {
+					callback.call(thisArg, list[i][1], list[i][0], this);
+					list = pairs(this);
+				}
+			}
+		});
+		Object.defineProperty(C.prototype, Symbol.iterator, {
+			value: C.prototype.entries, writable: true, enumerable: false, configurable: true
+		});
+	};
+
+	// toByteString is WebIDL's ByteString: a string of code units no higher
+	// than 0xFF.
+	web.toByteString = function (v) {
+		var s = web.toDOMString(v);
+		for (var i = 0; i < s.length; i++) {
+			if (s.charCodeAt(i) > 0xFF) throw new TypeError("Cannot convert a string with characters above U+00FF to a ByteString");
+		}
+		return s;
+	};
+
+	// toSequence is WebIDL's sequence<T> conversion: an iterable object, its
+	// items converted by each in order.
+	web.toSequence = function (v, what, each) {
+		if (v === null || (typeof v !== "object" && typeof v !== "function")) {
+			throw new TypeError(what + " can't be converted to a sequence");
+		}
+		var method = v[Symbol.iterator];
+		if (typeof method !== "function") throw new TypeError(what + " is not iterable");
+		var out = [];
+		for (var it = method.call(v), step; !(step = it.next()).done;) out.push(each ? each(step.value) : step.value);
+		return out;
+	};
+
+	// dict is a dictionary the platform passes to a constructor: it has no
+	// prototype, so nothing a script adds to Object.prototype reads as one of
+	// its members.
+	web.dict = function (members) {
+		return Object.assign(Object.create(null), members);
+	};
+
 	web.requireNew = function (target, iface) {
 		if (target === undefined) {
 			throw new TypeError("Failed to construct '" + iface + "': Please use the 'new' operator");
@@ -303,8 +386,11 @@
 				var l = list[i];
 				if (l.type === type && l.callback === callback && l.capture === capture) return;
 			}
-			var listener = { type: type, callback: callback, capture: capture, once: once, passive: passive, removed: false };
+			// The listener holds its signal: a dependent one is held only weakly
+			// by its sources, and must live while its abort could remove this.
+			var listener = { type: type, callback: callback, capture: capture, once: once, passive: passive, removed: false, signal: signal };
 			list.push(listener);
+			listenersChanged(this);
 			if (signal !== undefined) {
 				var target = this;
 				web.addAbortAlgorithm(signal, function () { removeListener(target, listener); });
@@ -341,7 +427,12 @@
 		var list = listenerLists.get(target);
 		var i = list.indexOf(listener);
 		if (i >= 0) list.splice(i, 1);
+		listenersChanged(target);
 	}
+
+	// listenersChanged runs after target's listeners change; set below, as
+	// abort signals need to know.
+	var listenersChanged = function () {};
 
 	// dispatch is the DOM's dispatch algorithm for a target with no parent:
 	// the capturing listeners at the target, then the others.
@@ -425,6 +516,7 @@
 					}
 				};
 				listenerLists.get(this).push(h.listener);
+				listenersChanged(this);
 			} }, "x").set,
 			enumerable: true,
 			configurable: true
@@ -456,6 +548,20 @@
 		return s;
 	}
 
+	// A dependent signal is held by its sources only weakly (as the DOM
+	// Standard has it), so one made per request doesn't live as long as a
+	// long-lived source. Until it aborts, one with abort listeners is pinned
+	// here instead, since its sources could still fire them. The platform keeps
+	// one with abort algorithms reachable itself while they matter.
+	var pinned = new Set();
+	listenersChanged = function (target) {
+		var s = signalSlots.get(target);
+		if (s === undefined || !s.dependent) return;
+		var listening = !s.aborted && listenerLists.get(target).some(function (l) { return l.type === "abort"; });
+		if (listening) pinned.add(target);
+		else pinned.delete(target);
+	};
+
 	web.isAbortSignal = function (v) { return signalSlots.has(v); };
 	web.signalState = function (signal) { return signalSlots.get(signal); };
 
@@ -478,7 +584,9 @@
 		s.aborted = true;
 		s.reason = reason !== undefined ? reason : new DOMException("signal is aborted without reason", "AbortError");
 		var dependents = [];
-		s.dependents.forEach(function (d) {
+		s.dependents.forEach(function (ref) {
+			var d = ref.deref();
+			if (d === undefined) return;
 			var ds = signalSlots.get(d);
 			if (!ds.aborted) {
 				ds.aborted = true;
@@ -486,6 +594,7 @@
 				dependents.push(d);
 			}
 		});
+		s.dependents = [];
 		runAbortSteps(signal);
 		dependents.forEach(runAbortSteps);
 	}
@@ -502,6 +611,7 @@
 			}
 		});
 		web.fireEvent(signal, "abort");
+		pinned.delete(signal);
 	}
 
 	function enforceRangeULongLong(v, what) {
@@ -552,7 +662,9 @@
 			function addSource(src) {
 				if (rs.sources.indexOf(src) >= 0) return;
 				rs.sources.push(src);
-				signalSlots.get(src).dependents.push(result);
+				var ss = signalSlots.get(src);
+				ss.dependents = ss.dependents.filter(function (ref) { return ref.deref() !== undefined; });
+				ss.dependents.push(new WeakRef(result));
 			}
 			list.forEach(function (sig) {
 				var ss = signalSlots.get(sig);
